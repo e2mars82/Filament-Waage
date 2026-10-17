@@ -34,7 +34,7 @@ Ab Firmware `1.0` verwendet das Projekt TFT_eSPI mit den vom Hersteller-Demo vor
 ## Vor dem ersten Upload
 
 1. `include/Config.h` an die tatsaechliche Verkabelung anpassen (die Pins sind ein sinnvolles Beispiel). Dort lassen sich `ENABLE_HX711` und `ENABLE_SD_CARD` getrennt aktivieren oder deaktivieren. Ohne SD-Karte bleiben Rollen nur bis zum Neustart im Speicher.
-2. WLAN-Zugangsdaten muessen nicht in der Firmware stehen: Beim ersten Start startet der ESP den Hotspot `FilamentScale-XXXX` mit dem Passwort aus `AP_PASSWORD`. Nach Verbindung damit `http://192.168.4.1` oeffnen, das gefundene WLAN auswaehlen und nur dessen Passwort eingeben. Die Daten werden dauerhaft im ESP32 gespeichert.
+2. WLAN-Zugangsdaten muessen nicht in der Firmware stehen: Beim ersten Start startet der ESP den Hotspot `FilamentScale-XXXX` mit dem Passwort `filament123`. Nach Verbindung damit `http://192.168.4.1` oeffnen, das gefundene WLAN auswaehlen und nur dessen Passwort eingeben. Die Daten werden dauerhaft im ESP32 gespeichert.
 3. Der Touch-Teil setzt einen **XPT2046** voraus, wie er auf vielen 3,5-Zoll-ST7796U-Modulen sitzt. Bei einem anderen Touch-Controller muss nur der Touch-Abschnitt in `src/main.cpp` ersetzt werden.
 4. HX711 mit einem bekannten Gewicht kalibrieren und `HX711_CALIBRATION` eintragen.
 
