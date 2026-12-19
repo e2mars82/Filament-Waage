@@ -117,16 +117,23 @@ String formatWeightLcd(float value) {
   text.replace(".",",");
   return text;
 }
+static size_t spoolOffset=0;
 void draw()  {
   if(spoolMenu) {
     screen.fillScreen(C_BG);screen.setTextColor(C_TEXT);screen.setTextSize(2);screen.setCursor(22,30);screen.print("Spulengewicht");screen.setTextSize(1);screen.setCursor(22,55);screen.print("Wert fuer aktive Rolle waehlen");
-    for(size_t i=0;i<spoolTypes.size()&&i<6;i++) {
-      int bx=20+(i%2)*150,by=90+(i/2)*85;
+    if(spoolOffset>=spoolTypes.size())spoolOffset=0;
+    for(size_t i=spoolOffset;i<spoolTypes.size()&&i<spoolOffset+6;i++) {
+      int bx=20+(i%2)*150,by=90+((i-spoolOffset)/2)*85;
       screen.fillRoundRect(bx,by,130,62,8,C_BLUE);screen.setTextColor(C_TEXT);
       // Der Spulenname ist bewusst doppelt so groß wie das Gewicht.
       screen.setTextSize(2);screen.setCursor(bx+8,by+10);screen.print(spoolTypes[i].name.substring(0,10));
       screen.setTextSize(1);screen.setCursor(bx+8,by+43);screen.printf("%.0f g",spoolTypes[i].weight);
     }
+    if(spoolOffset)button(20,350,95,44,"Zurueck",C_BLUE);
+    if(spoolOffset+6<spoolTypes.size())button(205,350,95,44,"Weiter",C_BLUE);
+    screen.setTextSize(1);screen.setCursor(135,368);
+    screen.printf("%u / %u",unsigned(spoolOffset/6+1),unsigned((spoolTypes.size()+5)/6));
+    button(20,410,280,44,"Abbrechen",C_PANEL);
     return;
   }
   if(touchCalStep<4)  {
@@ -175,7 +182,7 @@ void draw()  {
   Roll*r=findRoll(activeId);
   screen.fillRoundRect(10,156,300,170,10,C_PANEL);
   if(r) {
-    label("AKTIVE ROLLE",22,170,C_GREEN);
+    label(tagQueued(activeId)?"NEUE ROLLE - SYNC OFFEN":inventoryWritable()?"AKTIVE ROLLE":"NFC ERKANNT - NUR LESEN",22,170,C_GREEN);
     screen.fillCircle(286,178,10,color565(r->color));
     screen.drawCircle(286,178,10,C_TEXT);
     screen.setTextColor(C_MUTED);
@@ -204,14 +211,21 @@ void draw()  {
     screen.setTextColor(C_TEXT);
     screen.setTextSize(2);
     screen.setCursor(22,190);
-    screen.print(activeId.length()?"Neue Rolle: Auswahl im WebUI":"NFC-Tag an Leser halten");
+    if(activeId.length()) {
+      screen.print("NFC erkannt");
+      screen.setTextSize(1);
+      screen.setCursor(22,219);
+      screen.print(activeId.substring(0,42));
+      screen.setCursor(22,244);
+      screen.print(waitForRemoval?"Rolle bitte abnehmen":!tagIdReliable?"Tag-Daten nicht lesbar":!inventoryWritable()?"Bestand gesperrt - nur Anzeige":"Neue Rolle: Auswahl im WebUI");
+    } else screen.print("NFC-Tag an Leser halten");
   }
   button(6,344,74,62,"TARA",C_GREEN);
   // Ohne aktive Rolle ist kein Spulengewicht wählbar. Die frei werdende Fläche
   // nutzt der größere Wiegen-Button; NFC-Tags werden weiterhin automatisch gelesen.
   if(r) {
-    button(84,344,152,62,"WIEGEN",C_GREEN);
-    button(240,344,74,62,"SPULE",C_BLUE);
+    button(84,344,152,62,"WIEGEN",inventoryWritable()?C_GREEN:C_MUTED);
+    button(240,344,74,62,"SPULE",inventoryWritable()?C_BLUE:C_MUTED);
   }
   else button(84,344,230,62,"WIEGEN",C_MUTED);
   screen.setTextSize(1);
@@ -227,6 +241,16 @@ void draw()  {
 // flüssig, ohne dass das komplette LCD bei jedem HX711-Messwert flackert.
 void drawLiveWeight() {
   if(spoolMenu || touchCalStep<4)return;
+  static time_t lastMinute=-1;
+  const time_t minute=time(nullptr)/60;
+  if(minute!=lastMinute) {
+    lastMinute=minute;
+    screen.fillRect(210,14,78,10,C_HEADER);
+    screen.setTextColor(C_TEXT);
+    screen.setTextSize(1);
+    screen.setCursor(210,14);
+    screen.print(clockText());
+  }
 
   Roll *r=findRoll(activeId);
   float netWeight=max(0.0F,liveWeight-(r?r->spoolWeight:0.0F));
@@ -307,13 +331,35 @@ void finishTouchCalibration()  {
   touchCalStep=255;
   draw();
 }
+std::atomic<unsigned> displayMinutes{5};
+bool wakeDisplay=false;
 void handleTouch()  {
+  static uint32_t lastInput=millis();
+  static bool asleep=false;
+  static unsigned oldMinutes=5;
+  unsigned minutes=displayMinutes.load();
   static bool wasPressed=false;
   static unsigned long lastIdle=0;
   // Bei diesem Board bleibt T_IRQ bei einigen Touch-Modulen dauerhaft HIGH.
   // Deshalb entscheidet der tatsächlich gelesene XPT2046-Wert, nicht die IRQ-Leitung.
   uint16_t rawX=xptRead(0xD0),rawY=xptRead(0x90);
   bool pressed=(rawX>100 && rawY>100);
+  if(pressed || wakeDisplay || minutes!=oldMinutes || touchCalStep<4) {
+    wakeDisplay=false;
+    lastInput=millis();
+    oldMinutes=minutes;
+    if(asleep) {
+      screen.writecommand(TFT_DISPON);
+      digitalWrite(PIN_TFT_BL,HIGH);
+      asleep=false;
+      wasPressed=pressed;
+      return;
+    }
+  } else if(!asleep && minutes && millis()-lastInput>=minutes*60000UL) {
+    digitalWrite(PIN_TFT_BL,LOW);
+    screen.writecommand(TFT_DISPOFF);
+    asleep=true;
+  }
   if(!pressed)  {
     wasPressed=false;
     if(millis()-lastIdle>3000) {
@@ -335,18 +381,26 @@ void handleTouch()  {
   }
   int x,y;
   mapTouch(rawX,rawY,x,y);
+  if(!inventoryWritable() && (spoolMenu || x>=80))return;
   debugPrintf("[TOUCH] Berührung: raw x=%u y=%u -> display x=%d y=%d\n",rawX,rawY,x,y);
   if(spoolMenu) {
+    if(y>=350 && y<394) {
+      if(x>=20 && x<115 && spoolOffset)spoolOffset-=6;
+      else if(x>=205 && x<300 && spoolOffset+6<spoolTypes.size())spoolOffset+=6;
+      draw();return;
+    }
+    if(y>=410){spoolMenu=false;draw();return;}
+    if(y<90 || y>=345 || (y-90)%85>=62 || x<20 || x>=300 || (x>=150 && x<170))return;
     int column=x>=160, row=(y-90)/85;
-    int index=row*2+column;
-    if(index>=0 && index<(int)spoolTypes.size() && index<6 && findRoll(activeId)) {
+    size_t index=spoolOffset+row*2+column;
+    if(index<spoolTypes.size() && findRoll(activeId)) {
       findRoll(activeId)->spoolWeight=spoolTypes[index].weight;
       findRoll(activeId)->spoolType=spoolTypes[index].name;
       saveDb();debugPrintf("[TOUCH] Spulenart: %s, Gewicht: %.0f g\n",spoolTypes[index].name.c_str(),spoolTypes[index].weight);
     }
     spoolMenu=false;draw();return;
   }
-  if(!findRoll(activeId) && activeId.length() && y>=140 && y<=205 && x>=235) {
+  if(tagIdReliable && inventoryWritable() && !findRoll(activeId) && activeId.length() && y>=140 && y<=205 && x>=235) {
     uint8_t pick=constrain((x-240)/75,0,2);
     if(!entryStep) {
       const char* m[]= {
@@ -394,7 +448,7 @@ void handleTouch()  {
       r->previous=r->weight;
       r->weight=max(0.0F,liveWeight-r->spoolWeight);
       saveDb();
-      bool written=writeTag(*r);
+      bool written=inventoryResult()!=507 && writeTag(*r);
       debugPrintf("[NFC] Daten nach Wiegen schreiben: %s\n",written?"OK":"FEHLER");
       draw();
     }
@@ -404,6 +458,7 @@ void handleTouch()  {
   if(r && x>=240) {
     debugPrintln("[TOUCH] Button: Spulengewicht");
     buttonPressed(240,344,74,62,"SPULE");
+    spoolOffset=0;
     spoolMenu=true;
     draw();
   }

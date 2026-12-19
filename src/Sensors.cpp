@@ -1,4 +1,5 @@
 #include "App.h"
+#include "TagReader.h"
 
 // Aufrufer hält sensorMutex. Auch bei einer verzögerten loop() darf der
 // erste nach NFC festgehaltene ADC-Wert nicht in den Mittelwert gelangen.
@@ -38,18 +39,32 @@ void serviceSensors() {
     if(id.length())emptyNfcReads=0;
     else if(nfcReady && activeId.length() && ++emptyNfcReads>=3) {
       activeId="";
+      waitForRemoval=false;
       emptyNfcReads=0;
       debugPrintln("[NFC] Drei Leseversuche ohne Daten – aktive Rolle zurückgesetzt");
       redraw=true;
     }
-    if(id.length() && id!=activeId) {
+    // Eine Schreibsperre betrifft nur Änderungen, nie die NFC-Auswahl.
+    if(id.length()) {
+      const bool changed=id!=activeId;
+      if(changed)waitForRemoval=false;
       const bool known=findRoll(id)!=nullptr;
-      activeId=id;
-      entryStep=0;
-      if(!known)addUnknownRoll(id);
-      debugPrintf("[NFC] Tag erkannt: %s (%s)\n",id.c_str(),
-                  known?"bekannte Rolle":"unbekannte Rolle angelegt");
-      redraw=true;
+      const auto action=TagReader::select(known,inventoryWritable(),tagIdReliable && !waitForRemoval);
+      if(changed) {
+        activeId=id;
+        entryStep=0;
+        spoolMenu=false;
+        wakeDisplay=true;
+        redraw=true;
+      }
+      if(action==TagReader::Selection::Create || action==TagReader::Selection::Queue) {
+        if(!serverMode() || queueNewTag(id)) {
+          addUnknownRoll(id);
+          redraw=true;
+        }
+      }
+      if(redraw)debugPrintf("[NFC] Tag erkannt: %s (%s)\n",id.c_str(),
+          known?"bekannt":findRoll(id)?"neu angelegt":"nur Anzeige");
     }
     if(redraw)draw();
     // Erst im nächsten Schleifendurchlauf den ADC bedienen, nie während NFC.
@@ -84,7 +99,7 @@ void serviceSensors() {
   if(!hxReady)return;
 
   const long raw=scale.read();
-  if(tareRequested.exchange(false)) {
+  if(tareRequested.exchange(false) || remoteTareDue(raw)) {
     // Tara aus genau einem frischen Messwert, erst im störungsarmen Fenster.
     scale.set_offset(raw);
     liveWeight=0;
@@ -108,6 +123,7 @@ void serviceSensors() {
     // alten Werten oder kurzzeitige Nullwerte zwischen den Messungen.
     liveWeight=sensorTiming.mean();
     hxHasSample=true;
+    remoteSampleReady();
     debugPrintf("[HX711] Neuer Mittelwert: %.1f g\n",liveWeight);
   }
 }

@@ -24,6 +24,7 @@ void rememberCustomValue(const char *key,std::vector<String> &values,const Strin
   if(!clean.length())return;
   for(const String &existing:values)if(existing.equalsIgnoreCase(clean))return;
   values.push_back(clean);
+  if(serverMode())return;
   String packed;
   for(const String &entry:values) { if(packed.length())packed+='\n';packed+=entry; }
   preferences.putString(key,packed);
@@ -39,6 +40,7 @@ String jsonValues(const std::vector<String> &values) {
   return json+"]";
 }
 void saveSpoolTypes() {
+  if(serverMode()) { inventoryChanged(); return; }
   JsonDocument doc;JsonArray list=doc.to<JsonArray>();
   for(const SpoolType &type:spoolTypes) { JsonObject item=list.add<JsonObject>();item["name"]=type.name;item["weight"]=type.weight; }
   String text;serializeJson(doc,text);preferences.putString("spoolTypes",text);
@@ -69,18 +71,14 @@ void saveDb();
 Roll* addUnknownRoll(const String &id)  {
   if(!id.length()) return nullptr;
   if(Roll *known=findRoll(id)) return known;
-  rolls.push_back( {
-    id,"Unbekannt","Unbekannt","#64748b",liveWeight,liveWeight
-  });
-  saveDb();
+  // Das letzte Gewicht kann noch zur vorherigen Rolle gehören.
+  rolls.push_back({id,"Unbekannt","Unbekannt","#64748b",0,0});
+  if(inventoryWritable())saveDb();
   debugPrintf("[DB] Unbekannte NFC-Rolle angelegt: %s\n",id.c_str());
   return &rolls.back();
 }
-void saveDb()  {
-  if (!sdReady)  {
-    debugPrintln("[DB] SD-Datenbank deaktiviert");
-    return;
-  }
+bool mirrorRolls() {
+  if(!sdReady)return false;
   JsonDocument d;
   JsonArray a=d.to<JsonArray>();
   for (auto &r: rolls)  {
@@ -94,23 +92,33 @@ void saveDb()  {
     o["spoolWeight"]=r.spoolWeight;
     o["spoolType"]=r.spoolType;
   }
-  File f=SD.open(DB_FILE, FILE_WRITE);
-  if (f)  {
-    serializeJson(d,f);
-    f.close();
-  }
-  debugPrintf("[DB] %u Rollen auf SD gespeichert\n", rolls.size());
+  if(d.overflowed())return false;
+  File f=SD.open("/filament.new",FILE_WRITE);
+  bool ok=f && serializeJson(d,f)==measureJson(d);
+  f.close();
+  if(!ok)return false;
+  if(SD.exists("/filament.bak") && !SD.remove("/filament.bak"))return false;
+  if(SD.exists(DB_FILE) && !SD.rename(DB_FILE,"/filament.bak"))return false;
+  return SD.rename("/filament.new",DB_FILE);
 }
+void saveDb() {
+  if(serverMode())inventoryChanged();
+  else if(!mirrorRolls())debugPrintln("[DB] SD-Schreibfehler");
+}
+bool localReadFailed=false;
 void loadDb()  {
   if (!sdReady) return;
+  if(!SD.exists(DB_FILE) && SD.exists("/filament.bak"))SD.rename("/filament.bak",DB_FILE);
   File f=SD.open(DB_FILE);
   if (!f)  {
+    if(SD.exists(DB_FILE) || SD.exists("/filament.bak")) {localReadFailed=true;return;}
     debugPrintln("[DB] Neue Datenbank wird angelegt");
     saveDb();
     return;
   }
   JsonDocument d;
-  if (deserializeJson(d,f))  {
+  if (deserializeJson(d,f) || !d.is<JsonArray>())  {
+    localReadFailed=true;
     debugPrintln("[DB] FEHLER: filament.json ist ungueltig");
     f.close();
     return;

@@ -20,6 +20,10 @@ void startWifiSetup()  {
 // NTP arbeitet intern stets in UTC. Die POSIX-Zeitzone berechnet MEZ/MESZ
 // korrekt am jeweiligen Umschalttag (anders als ein festes Sommerzeit-Offset).
 constexpr char NTP_TIMEZONE[] = "CET-1CEST,M3.5.0,M10.5.0/3";
+void initClockZone() {
+  setenv("TZ",NTP_TIMEZONE,1);
+  tzset();
+}
 bool timeIsValid()  {
   return time(nullptr) > 1700000000;
 }
@@ -33,6 +37,12 @@ void configureNtp(bool force)  {
   String server=preferences.getString("ntp","de.pool.ntp.org");
   server.trim();
   if(!server.length())server="de.pool.ntp.org";
+  if(serverMode()) {
+    lastNtpAttempt=millis();
+    requestServerTime();
+    ntpConfigured=true;
+    return;
+  }
   IPAddress address;
   if(WiFi.hostByName(server.c_str(),address)) debugPrintf("[NTP] DNS %s -> %s\n",server.c_str(),address.toString().c_str());
   else debugPrintf("[NTP] DNS-Fehler für %s\n",server.c_str());
@@ -45,6 +55,7 @@ void configureNtp(bool force)  {
 // Im Dauerbetrieb erfolgt der nächste Versuch über loop(), ohne das WebUI zu blockieren.
 bool syncNtpAtStart(bool waitForAnswer)  {
   configureNtp(true);
+  if(serverMode())return timeIsValid();
   if(WiFi.status()!=WL_CONNECTED)return false;
   if(!waitForAnswer)return timeIsValid();
   tm t;
@@ -61,6 +72,7 @@ bool syncNtpAtStart(bool waitForAnswer)  {
 }
 // Prüft über einen standardisierten 204-Endpunkt, ob WLAN auch Internetzugang hat.
 void checkInternet()  {
+  if(serverMode())return;
   if(WiFi.status()!=WL_CONNECTED) {
     internetAvailable=false;
     return;

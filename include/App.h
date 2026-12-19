@@ -20,6 +20,7 @@
 #include <HX711.h>
 #include <Adafruit_PN532.h>
 #include "Config.h"
+#include "Inventory.h"
 #include "SensorTiming.h"
 #include "lang/lang_de.h"
 #include "lang/lang_en.h"
@@ -83,6 +84,7 @@ extern String selectedMaterial;
 extern unsigned long lastSerialReport;
 extern bool sdReady, wifiSetupMode;
 extern bool nfcReady;
+extern bool tagIdReliable;
 extern volatile bool internetAvailable;
 extern TaskHandle_t networkTaskHandle;
 extern bool hxReady;
@@ -150,7 +152,7 @@ void finishTouchCalibration();
 void handleTouch();
 void startWeightMeasurements(uint32_t now);
 void serviceSensors();
-bool writeTag(const Roll &roll);
+bool writeTag(const Roll &roll,const String &link="");
 String readTagHardware();
 String clockText();
 void startWifiSetup();

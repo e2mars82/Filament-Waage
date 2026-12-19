@@ -21,6 +21,7 @@ void setup()  {
   SPI.begin(PIN_SPI_SCK,PIN_SPI_MISO,PIN_SPI_MOSI);
   initStatusLed();
   preferences.begin("filament",false);
+  displayMinutes=preferences.getUInt("lcdMinutes",5);
   loadLedSettings();
   hxCalibration=preferences.getFloat("hxcal",HX711_CALIBRATION);
   requestedHxCalibration.store(hxCalibration);
@@ -86,11 +87,15 @@ void setup()  {
   }
   if(WiFi.status()==WL_CONNECTED)debugPrintf("[WLAN] Verbunden: http://%s\n",WiFi.localIP().toString().c_str());
   else startWifiSetup();
+  runInventorySetup();
+  initClockZone();
+  beginInventory();
   syncNtpAtStart();
   web();
   xTaskCreatePinnedToCore(networkMonitorTask,"Netzwerk",4096,nullptr,1,&networkTaskHandle,0);
   debugPrintln("[CPU] Core 0: WLAN/WebUI/Internet | Core 1: LCD/Touch/NFC/HX711");
   debugPrintln("[WEB] Server gestartet");
+  InventoryLock inventory;
   draw();
   // draw() überträgt das erste vollständige Bild synchron. Erst danach
   // beleuchten, damit weder weißer Startbildschirm noch Zufallsdaten sichtbar sind.
@@ -103,15 +108,20 @@ void loop()  {
   if(wifiSetupMode)dns.processNextRequest();
   // Touch hat Vorrang vor Wiegen, NFC und LCD-Refresh. Dadurch reagieren die
   // Buttons sofort, auch wenn gerade eine Messung oder NFC-Suche ansteht.
-  handleTouch();
-  serviceSensors();
-  if(millis()-lastLcdWeightUpdate>=250) {
-    lastLcdWeightUpdate=millis();
-    drawLiveWeight();
-  }
-  if(millis()-lastSerialReport>1000) {
-    lastSerialReport=millis();
-    debugPrintf("[HX711] Gewicht: %.1f g | aktive ID: %s\n",liveWeight,activeId.length()?activeId.c_str():"--");
+  {
+    InventoryLock inventory;
+    refreshInventoryDisplay();
+    handleTouch();
+    serviceSensors();
+    serviceRemote();
+    if(millis()-lastLcdWeightUpdate>=250) {
+      lastLcdWeightUpdate=millis();
+      drawLiveWeight();
+    }
+    if(millis()-lastSerialReport>1000) {
+      lastSerialReport=millis();
+      debugPrintf("[HX711] Gewicht: %.1f g | aktive ID: %s\n",liveWeight,activeId.length()?activeId.c_str():"--");
+    }
   }
   // Kurzer Scheduler-Yield; kein 30-ms-Raster mehr für 100-ms-Messabstände.
   delay(1);

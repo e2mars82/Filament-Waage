@@ -1,65 +1,136 @@
-# Filament-Rollenwaage (ESP32)
+# Filament-Rollenwaage für ESP32 · Firmware 6.6
 
-Firmware fuer einen ESP32-32E: ST7796U-Display, HX711-Waage, SD-Karte und PN532-NFC. Sie speichert Rollen lokal in `/filament.json`, zeigt sie am Touchscreen an und stellt ein WebUI bereit.
+Die Waage erkennt Filamentrollen per NFC und zeigt Gesamtgewicht, Materialgewicht und die Änderung seit der letzten Wiegung an. Sie arbeitet lokal mit einer microSD-Karte oder synchronisiert die Rollen mit **Spulenwerk** im eigenen Netzwerk. Touchscreen und WebUI bleiben auch ohne Server nutzbar.
 
-## Pinbelegung: LCDWIKI E32R35T
+**Neu in 6.6:** Die Waage erkennt Tags auch bei einem Versionskonflikt. Unbekannte IDs bekommen automatisch eine Rolle. Im gekoppelten Betrieb merkt sich die Waage neue IDs auf der SD-Karte, bis Spulenwerk sie bestätigt.
 
-Die folgende Belegung basiert auf Seite 9 bis 11 des Datenblatts `E32R35T_E32N35T_Specification_V1.0.pdf`.
+[Installation und Update](#installation-und-update) · [Hardware](#hardware-und-pinbelegung) · [Bedienung](#rollen-wiegen) · [Pairing](#spulenwerk-koppeln) · [Versionskonflikt](#versionskonflikt-beheben) · [Änderungen](#änderungen-seit-58)
+
+## Installation und Update
+
+**Vor dem Update die SD-Karte sichern und die Plattform für die Start-Tara leer lassen.** Bei bestehender Kopplung zuerst Spulenwerk aktualisieren. Für Handy-Links wird Spulenwerk ab 1.4.0 benötigt. Die NFC-Korrektur in 6.6 erfordert gegenüber 6.5 kein weiteres Serverupdate.
+
+| Ausgangslage | Installation |
+| --- | --- |
+| Erstinstallation, Firmware bis 5.8 oder anderes Partitionslayout | Einmalig per USB mit PlatformIO hochladen. Damit wird die Partitionstabelle für 4 MB Flash und zwei größere OTA-Partitionen eingerichtet. |
+| Ab 5.9 mit `min_spiffs.csv` | In der WebUI unter **Einstellungen → OTA** die neu gebaute `firmware.bin` hochladen. Nach 20 Sekunden führt die WebUI zur Startseite zurück. |
+
+Den Repository-Ordner mit [platformio.ini](platformio.ini) in PlatformIO öffnen. Die Umgebung `esp32dev` verwendet Arduino-ESP32 über pioarduino 55.03.311. PlatformIO installiert die Bibliotheken beim ersten Build.
+
+```sh
+pio run -e esp32dev
+```
+
+Die OTA-Datei liegt anschließend unter `.pio/build/esp32dev/firmware.bin`. Für den USB-Upload und die serielle Diagnose:
+
+```sh
+pio run -e esp32dev -t upload
+pio device monitor -b 115200
+```
+
+Beim ersten Start mit dem WLAN **FilamentScale-…** verbinden. Das voreingestellte Passwort ist `filament123`. Unter [192.168.4.1](http://192.168.4.1) das eigene WLAN auswählen und das Passwort eingeben. Nach dem Verbinden steht die lokale IP unten rechts auf dem LCD. In der WebUI lassen sich WLAN, DHCP und statische IP ändern.
+
+## Hardware und Pinbelegung
+
+Die Referenzhardware ist ein ESP32-32E mit 3,5-Zoll-Display (320 × 480 Pixel, ST7796U), resistivem XPT2046-Touch, HX711, 5-kg-Wägezelle, PN532 und microSD. Die Pinbelegung steht in [boards/E32R35T_E32N35T.h](boards/E32R35T_E32N35T.h), die übrigen Einstellungen in [include/Config.h](include/Config.h).
 
 | Funktion | GPIO | Hinweis |
-| --- | ---: | --- |
-| LCD CS / DC / Reset | 15 / 2 / EN | Reset ist mit ESP-Reset verbunden |
-| LCD Hintergrundbeleuchtung | 27 | High = eingeschaltet |
-| RGB-LED Rot / Grün / Blau | 22 / 16 / 17 | gemeinsame Anode, Low = eingeschaltet |
-| LCD SPI SCK / MOSI / MISO | 14 / 13 / 12 | interne Display-SPI-Leitungen |
-| Touch CS / IRQ | 33 / 36 | resistiver Touch des E32R35T |
-| MicroSD CS / SCK / MOSI / MISO | 5 / 18 / 23 / 19 | eigener SPI-Bus |
-| PN532 I²C SDA / SCL / IRQ / Reset | 32 / 25 / 35 / 4 | PN532-Jumper auf **I²C** setzen |
-| HX711 DOUT / SCK | 39 / 21 | GPIO39 ist nur Eingang und ideal für DOUT |
+| --- | --- | --- |
+| LCD SCK / MOSI / MISO | 14 / 13 / 12 | SPI mit 40 MHz |
+| LCD CS / DC / Reset | 15 / 2 / EN | Reset mit ESP32 gekoppelt |
+| Hintergrundbeleuchtung | 27 | Schaltet nach dem ersten vollständigen Bild ein |
+| Touch CS / IRQ | 33 / 36 | Direkter XPT2046-Zugriff über den Displaybus |
+| microSD CS / SCK / MOSI / MISO | 5 / 18 / 23 / 19 | Separater SPI-Bus |
+| HX711 DOUT / SCK | 39 / 21 | GPIO 39 als Eingang |
+| PN532 SDA / SCL | 32 / 25 | Modul auf I²C stellen, kein IRQ erforderlich |
+| PN532 Reset | 26 | Optional, standardmäßig aktiv |
+| RGB-LED Rot / Grün / Blau | 22 / 16 / 17 | Gemeinsame Anode, aktiv LOW |
+| Akkuspannung | 34 | Spannungsteiler über `BATTERY_DIVIDER_FACTOR` anpassen |
 
-Die Verkabelung des PN532 muss I²C verwenden: `SDA → GPIO32`, `SCL → GPIO25`, `IRQ → GPIO35`, `RSTO → GPIO4`, `GND → GND`, `VCC → 3,3 V`. Der PN532-SPI-Modus wird von der Firmware nicht verwendet. Der SPI-Bus bleibt ausschließlich für Display und SD-Karte aktiv. GPIO4 ist auf dem Board sonst Audio-Enable; Audio bleibt mit dieser Konfiguration deaktiviert.
+**PN532-Reset:** GPIO 26 darf nur an den Reset-Eingang `RSTPD_N` angeschlossen werden. Der Ausgang `RSTO` bzw. `RSTOUT_N` bleibt frei. Ohne angeschlossenen Reset-Eingang `ENABLE_PN532_RESET = false` setzen. GPIO 4 dient auf dem Board der Audio-Steuerung. Ältere Hinweise zur Verkabelung über GPIO 35 und 4 sind für 6.6 überholt.
 
-Die Displayausrichtung wird in `include/Config.h` über `DISPLAY_ROTATION_DEGREES` gesetzt. Zulässige Werte sind `0`, `90`, `180` und `270`; `0` ist die Standardansicht.
+Über `ENABLE_HX711`, `ENABLE_SD_CARD`, `ENABLE_PN532` und `ENABLE_DEBUG` lassen sich Module und Diagnoseausgaben ein- oder ausschalten. Dauerhafte lokale Rollendaten und das Pairing benötigen eine beschreibbare SD-Karte. `DISPLAY_ROTATION_DEGREES` unterstützt 0, 90, 180 und 270 Grad. Das Bedienfeld ist für Hochformat ausgelegt.
 
-Die SD-Karte läuft bewusst über den zweiten SPI-Controller (HSPI), während LCD und Touch VSPI nutzen. Diese Trennung ist erforderlich, damit die SD-Initialisierung das LCD nicht auf ein weißes Bild zurücksetzt.
+## Rollen wiegen
 
-Die Batterieanzeige verwendet GPIO34 und den in `Config.h` einstellbaren `BATTERY_DIVIDER_FACTOR`. Mit einem Multimeter kann dieser Faktor bei Bedarf nachkalibriert werden.
+1. **Kalibrieren.** Die leere Waage tarieren, ein bekanntes Prüfgewicht auflegen und den HX711-Faktor in den Einstellungen korrigieren. Bei einer stabilen Anzeige ungleich null gilt `neuer Faktor = bisheriger Faktor × Anzeige / Prüfgewicht`. Anschließend Tara und Prüfgewicht erneut kontrollieren.
+2. **Rolle auflegen.** Eine bekannte NFC-ID wählt die Rolle aus und weckt das LCD. Eine neue, zuverlässig gelesene ID erhält genau eine graue Rolle mit Hersteller und Material „Unbekannt“. Das Startgewicht beträgt 0 g, bis die erste Wiegung gespeichert wird. Die Angaben lassen sich in der WebUI ergänzen.
+3. **Spule auswählen.** Am Touchscreen unter **Spule** den Typ und das Leergewicht auswählen. Der lokale Spulenkatalog ist über das Menü oben rechts in der WebUI erreichbar. Bei Kopplung verwaltet Spulenwerk die Typen zentral.
+4. **Wiegen.** Das LCD zeigt das Bruttogewicht und das Materialgewicht live. Für das Materialgewicht zieht die Waage das Leergewicht ab und begrenzt das Ergebnis auf mindestens 0 g. **Wiegen** speichert den Wert. Die angezeigte Differenz ist das aktuelle Materialgewicht minus dem zuletzt gespeicherten Wert. Ein Verbrauch von 50 g erscheint als −50 g.
+5. **Rolle abnehmen.** Nach drei leeren Lesezyklen löscht die Waage die aktive Auswahl. Ohne aktive Rolle ist **Wiegen** inaktiv.
 
-`ENABLE_PN532` schaltet NFC vollständig ein oder aus. Die aktuelle Firmwareversion steht zentral als `FIRMWARE_VERSION` in `include/Config.h` und beginnt bei `0.8`; bei der nächsten Veröffentlichung wird sie um `0.1` erhöht.
+Unter **Einstellungen → Tools** lassen sich Touch, Gewichtsrundung, Status-LED und Displayzeit einstellen. Nach fünf Minuten ohne Berührung schalten sich Display und Beleuchtung aus. Einstellbar sind 0 bis 1440 Minuten, wobei 0 die Abschaltung deaktiviert. Die erste Berührung weckt nur das Display. Sensoren und Netzwerk bleiben aktiv.
 
-Ab Firmware `1.0` verwendet das Projekt TFT_eSPI mit den vom Hersteller-Demo vorgegebenen Build-Flags für den ST7796U. Dadurch entspricht die Display-Initialisierung dem funktionierenden LCDDemo-Beispiel.
+### NFC und Handy-Links
 
-`ENABLE_DEBUG` in `Config.h` aktiviert oder deaktiviert sämtliche Diagnoseausgaben. Rollen speichern zusätzlich eine frei wählbare Farbe in der SD-Datenbank.
+Die Firmware unterstützt Hardware-UIDs, ältere FS1- und FS2-Kennungen und Spulenwerk-Links im NDEF-Format. Die Waage prüft vor dem Schreiben die ID erneut. Ist Seite 4 unlesbar, kann die Hardware-UID angezeigt werden. Eine unbekannte 7-Byte-UID mit unlesbaren Nutzdaten erzeugt keine zusätzliche Rolle. Unvollständige Kennungen werden nicht als neue Rollen gespeichert.
 
-## Vor dem ersten Upload
+Bei einem beschreibbaren NTAG21x kann Spulenwerk unter **Geräte → Spule und NFC → Handy-Link schreiben** einen Link für Android und iPhone hinterlegen. Dafür eine vom Handy erreichbare Serveradresse verwenden. Der Link ersetzt die bisherigen Tag-Daten. Bis zur Prüfung den Tag am Leser lassen. Die Waage verwendet die ersten 144 Nutzbytes und erhält den Link bei späteren Wiegungen. Das aktuelle Gewicht steht im Bestand.
 
-1. `include/Config.h` an die tatsaechliche Verkabelung anpassen (die Pins sind ein sinnvolles Beispiel). Dort lassen sich `ENABLE_HX711` und `ENABLE_SD_CARD` getrennt aktivieren oder deaktivieren. Ohne SD-Karte bleiben Rollen nur bis zum Neustart im Speicher.
-2. WLAN-Zugangsdaten muessen nicht in der Firmware stehen: Beim ersten Start startet der ESP den Hotspot `FilamentScale-XXXX` mit dem Passwort `filament123`. Nach Verbindung damit `http://192.168.4.1` oeffnen, das gefundene WLAN auswaehlen und nur dessen Passwort eingeben. Die Daten werden dauerhaft im ESP32 gespeichert.
-3. Der Touch-Teil setzt einen **XPT2046** voraus, wie er auf vielen 3,5-Zoll-ST7796U-Modulen sitzt. Bei einem anderen Touch-Controller muss nur der Touch-Abschnitt in `src/main.cpp` ersetzt werden.
-4. HX711 mit einem bekannten Gewicht kalibrieren und `HX711_CALIBRATION` eintragen.
+## Spulenwerk koppeln
 
-Die Touch-Bibliothek wird absichtlich direkt aus dem offiziellen GitHub-Projekt bezogen. Das vermeidet einen gelegentlich auftretenden `UnknownPackageError` der PlatformIO-Registrierung.
+Waage und Server müssen im selben privaten IPv4-Broadcastnetz liegen. WLAN-Client-Isolation verhindert die Suche. Dem Server möglichst eine feste IP oder DHCP-Reservierung geben.
 
-## Bedienung
+1. An der Waage **Einstellungen → Filamentverwaltung → Mit Spulenwerk koppeln** wählen. Die Waage startet neu und pausiert die Messungen.
+2. In Spulenwerk **Geräte → Pairing starten** wählen. Beide Zeitfenster laufen fünf Minuten. Die Reihenfolge ist frei.
+3. Alle vier Blöcke des SHA-256-Fingerabdrucks am LCD mit Spulenwerk vergleichen. Nur bei Übereinstimmung die achtstellige LCD-PIN in Spulenwerk eingeben, den Vorrang für vorhandene IDs wählen und **Koppeln und synchronisieren** bestätigen.
+4. Die Waage übernimmt Serveradresse, Geräte-ID und individuellen Schlüssel, startet neu und beginnt den Abgleich. Nach dem Neustart die WebUI neu laden und „Synchronisiert“ abwarten.
 
-- Rolle auflegen: Das Gewicht wird laufend gelesen. Ein NFC-Tag wird erkannt; bekannte Rollen zeigen Material, Hersteller, Restgewicht und Verbrauch seit der letzten Wiegung.
-- Unbekannter Tag: Im WebUI eine Rolle anlegen; dann die Rolle auflegen und **NFC schreiben** am Display tippen. Die eindeutige Kennung wird auf den Tag geschrieben und in der SD-Datenbank gespeichert.
-- Im WebUI lassen sich Rollen anlegen, bearbeiten und loeschen. Die Aktion **Wiegen** setzt Gewicht und Verbrauch neu.
+| Ziel | Port | Aufgabe |
+| --- | --- | --- |
+| Spulenwerk | UDP 42100 | Automatische Suche während des Pairings |
+| Waage | TCP 443 | Temporärer HTTPS-Dienst für den Schlüsselaustausch |
+| Spulenwerk | TCP 8443 | Bestand und Fernsteuerung über TLS 1.2 mit gerätespezifischem Schlüssel |
 
-> NFC-Schreiben ist fuer NTAG21x/Ultralight-kompatible Tags umgesetzt (vier Datenbytes pro Page). MIFARE Classic, DESFire oder gesperrte Tags brauchen eine andere Schreibroutine bzw. Schluesselverwaltung.
+**Zugriff schützen.** Die normale WebUI der Waage einschließlich OTA verwendet HTTP ohne Anmeldung. Nur im vertrauenswürdigen LAN betreiben, den Zugriff auf Verwaltungsgeräte beschränken und keine Internetfreigabe einrichten. Die SD-Karte enthält den Schlüssel in `/server.json` im Klartext. SD-Karte und Sicherungen geschützt aufbewahren.
 
-## Diagnose ueber die serielle Schnittstelle
+### Datenabgleich und Fernsteuerung
 
-Im PlatformIO-Monitor **115200 Baud** waehlen. Beim Einschalten erscheinen Status von SD, HX711, PN532 und WLAN. Danach wird einmal pro Sekunde Gewicht und aktive Rollen-ID ausgegeben. Jeder Touch sowie jeder erkannte oder beschriebene NFC-Tag wird ebenfalls protokolliert. Die Rohwerte des Touchscreens helfen beim Eintragen von `TOUCH_MIN_*` und `TOUCH_MAX_*` in `Config.h`.
+Beim Erstimport sichert die Waage die lokale Rollenliste unter `/vor-pairing.json`. Eine bestehende Sicherung bleibt erhalten. Der Abgleich umfasst aktive NFC-Rollen mit bekanntem Nettogewicht, Spulentypen, Leergewichte und eigene Hersteller und Materialien. Fotos und weitere Serverdaten bleiben in Spulenwerk. Der komplette synchronisierte JSON-Bestand darf höchstens **12 KiB** umfassen.
 
-## WebUI: Einstellungen und OTA
+Die Waage prüft etwa alle 30 Sekunden auf Änderungen und überträgt lokale Änderungen zeitnah. `/filament.json` enthält den zuletzt gespiegelten Rollenbestand. Spulenwerk kann Livewerte abrufen und unter anderem Tara, NFC-Lesen, Wiegen und Speichern auslösen. Im gekoppelten Betrieb liefert Spulenwerk die Uhrzeit. Lokal nutzt die Waage NTP mit deutscher Sommerzeitregelung.
 
-Unter **Einstellungen** lassen sich ein anderes WLAN, DHCP oder eine statische IP-Adresse konfigurieren. Die Aenderung startet den ESP kontrolliert neu. Dieselbe Seite enthaelt ein OTA-Update: In PlatformIO zuerst `Build` ausfuehren und dann die erzeugte `.pio/build/esp32dev/firmware.bin` hochladen. Das OTA-Update ist nur im lokalen WLAN bzw. ESP-Access-Point erreichbar; das WebUI sollte daher nicht ins Internet weitergeleitet werden.
+### Entkoppeln
 
-Die Rollenmaske verwendet Dropdowns fuer gaengige 3D-Druck-Materialien (einschliesslich PLA, PETG, ABS, ASA, TPU, PA, PC, PEEK und Verbundmaterialien) sowie Hersteller. Bereits gespeicherte Hersteller werden automatisch in die Auswahl aufgenommen.
+Unter **Einstellungen → Filamentverwaltung → Von Spulenwerk entkoppeln** bestätigen. Spulenwerk widerruft den Gerätezugang, die Waage entfernt die Zugangsdaten und startet mit dem letzten synchronisierten SD-Bestand lokal neu. Rollen und Buchungen bleiben erhalten. Offene Übertragungen zuerst abschließen.
 
-Neue Rollen erhalten automatisch eine Kennung im Format `NFC-<vollständiger-MD5-Hash>`. Sie entsteht aus der NTP-Zeit, der ESP32-Kennung und einem Zufallswert mit MD5. Der NTP-Server ist unter **Einstellungen** konfigurierbar und standardmaessig `de.pool.ntp.org`.
+Ist der Server nicht erreichbar, erscheint nach dem fehlgeschlagenen Versuch **Nur auf der Waage entkoppeln**. In diesem Fall den alten Zugriff zusätzlich in Spulenwerk unter **Geräte** prüfen und gegebenenfalls entziehen.
 
-Die Pinbelegung befindet sich in `boards/E32R35T_E32N35T.h`. Sprachdaten liegen getrennt in `include/lang/lang_de.h` und `include/lang/lang_en.h`. Das WebUI liefert `UTF-8` aus, damit Umlaute wie ä, ö, ü und ß korrekt angezeigt werden.
+## Versionskonflikt beheben
 
-Im Bearbeitungsmodus stehen **Wiegen**, **NFC schreiben** und **NFC lesen** zur Verfuegung. NFC lesen sucht die gespeicherte Rollen-ID und waehlt sie automatisch zur Bearbeitung aus. Nach einem OTA-Update wird nach 20 Sekunden auf die Hauptseite weitergeleitet.
+HTTP 412 bedeutet, dass die lokale Änderung auf einer älteren Serverrevision beruht. **NFC-Lesen bleibt aktiv.** Bekannte Rollen werden aus dem geladenen Stand angezeigt. Neue IDs werden bei bestehender Kopplung unter `/neu-<Geräte-ID>/` auf der SD-Karte vorgemerkt. Änderungen am gesperrten Bestand und das Schreiben auf Tags bleiben blockiert.
+
+1. Rolle abnehmen und `/inventory.pending` sichern. Die ersten drei Zeilen enthalten Server-IP, Geräte-ID und Basisrevision. Danach folgt der offene Bestand als JSON.
+2. Mit Spulenwerk vergleichen und wichtige lokale Änderungen dort nachtragen. Die alte Änderung wird nicht automatisch zusammengeführt.
+3. Wenn der Serverbestand stimmt, in der Waagen-WebUI **Offene Änderung sichern und Spulenwerk-Stand laden** bestätigen.
+4. Nach erfolgreicher Prüfung und Speicherung archiviert die Waage die offene Datei unter `/konflikt-<Zufallswert>.pending`. Der Dateiname steht bis zum Neustart in der WebUI. Bereits bekannte IDs behalten ihre Serverdaten. Fehlende vorgemerkte Rollen werden ergänzt. Die Vormerkung bleibt bis zur Bestätigung und zum erneuten Abruf erhalten.
+
+Bei einem Fehler bleibt die offene Datei bestehen. Bei HTTP 413 die Bestandsgröße prüfen, bei 422 die Eingaben. Bei SD-Fehlern die Karte vor weiteren Änderungen sichern.
+
+## Diagnose und Tests
+
+Im seriellen Monitor mit **115200 Baud** die Meldungen `[PN532]`, `[NFC]`, `[HX711]` und `[DB]` prüfen. Die WebUI zeigt den Leserstatus und die erkannte Kennung. Der NFC-Zyklus startet nominell jede Sekunde. Nach bestätigtem Abschalten des Funkfelds wartet die Waage 500 ms und mittelt drei frische Messungen mit mindestens 50 ms Abstand. Ohne bestätigtes Abschalten wird keine neue Messreihe freigegeben.
+
+Die folgenden Tests laufen auf einem Entwicklungsrechner mit C++14-Compiler und Node.js 24. Der TLS-Test verwendet die lokale Loopback-Adresse und das historische JSON-Beispiel aus [SERVER-PROMPT.md](SERVER-PROMPT.md). Für die aktuelle Einrichtung gilt die Pairing-Anleitung oben.
+
+```sh
+g++ -std=c++14 tests/tag_reader.cpp -o tag_reader
+./tag_reader
+g++ -std=c++14 tests/phone_tag.cpp -o phone_tag
+./phone_tag
+node tests/settings.mjs
+node tests/protocol.mjs
+```
+
+## Änderungen seit 5.8
+
+| Version | Wichtigste Änderung |
+| --- | --- |
+| **6.6** | NFC-Auswahl bei Schreibsperre, automatische Rollenzuordnung, SD-Warteliste und Konfliktlösung in der WebUI |
+| 6.5 | NDEF-Handy-Links mit Leseprüfung und Erhalt bestehender Links |
+| 6.4 | Zentrale Spulentypen und blätterbare Auswahl am LCD |
+| 6.3 | Fernsteuerung, Livewerte und Uhrzeit von Spulenwerk |
+| 6.2 | Koppeln und Entkoppeln statt manueller Servereinrichtung |
+| 6.1 | Automatische LAN-Erkennung, Pairing, SD-Abgleich und Display-Timer |
+| 6.0 | Temporärer HTTPS-Einrichtungsdienst mit PIN und Fingerabdruck |
+| 5.9 | Lokaler oder verschlüsselter Serverbetrieb, Revisionsprüfung und größeres OTA-Partitionslayout |
