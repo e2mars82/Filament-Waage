@@ -1,4 +1,5 @@
 #include "App.h"
+#include "Startup.h"
 #include <WiFiClientSecure.h>
 #include <WiFiUdp.h>
 extern bool mirrorRolls();
@@ -10,6 +11,7 @@ namespace {
 SemaphoreHandle_t mutex;
 bool remote=false, ready=false, repaint=false, blocked=false;
 bool versionConflict=false, restoreRequested=false;
+bool serverConfirmed=false, requestFailed=false;
 String conflictBackup;
 String host, device, key, revision, pending, message="Lokal";
 struct QueuedTag { String id,path; };
@@ -213,6 +215,7 @@ void synchronize() {
   http.setFollowRedirects(HTTPC_DISABLE_FOLLOW_REDIRECTS);
   if(!http.begin(tls,"https://"+host+":8443/v1/inventory")){
     InventoryLock guard;
+    requestFailed=true;
     if(restoring){restoreRequested=false;message="Verbindung fehlgeschlagen. Änderung bleibt gesichert.";}
     return;
   }
@@ -231,6 +234,8 @@ void synchronize() {
 
   InventoryLock guard;
   if(unlinking || (blocked && !restoring))return;
+  serverConfirmed=status==200 || status==204 || status==304 || status==412;
+  requestFailed=!serverConfirmed;
   // Bei 412 nur nach ausdrücklicher Auswahl ein unbedingtes GET zulassen.
   // Das Original bleibt bis nach der Prüfung und SD-Speicherung erhalten.
   if(restoring) {
@@ -280,6 +285,7 @@ void synchronize() {
     // Nach dem Import kann der Server zusätzliche Rollen enthalten.
     revision="";ready=false;refreshDue=true;message="Bestand wird abgeglichen";return;
   } else if(size<=0 || size>int(limit) || body.length()!=size || !install(body)) {
+    requestFailed=true;
     message="Serverbestand ungültig oder zu groß";
     return;
   }
@@ -345,6 +351,12 @@ void worker(void*) {
 InventoryLock::InventoryLock() { if(mutex)xSemaphoreTakeRecursive(mutex,portMAX_DELAY); }
 InventoryLock::~InventoryLock() { if(mutex)xSemaphoreGiveRecursive(mutex); }
 bool serverMode() { return remote; }
+Startup::Link Startup::inventoryLink() {
+  InventoryLock guard;
+  return classify(remote,paired && workerStarted,blocked,versionConflict,
+                  WiFi.status()==WL_CONNECTED && uint32_t(WiFi.localIP())!=0,
+                  ready,serverConfirmed,requestFailed);
+}
 bool tagQueued(const String &id) {
   for(const auto &item:newTags)if(item.id==id)return true;
   return false;
@@ -527,6 +539,7 @@ void runInventorySetup() {
   preferences.remove("startPair");
   if(!sdReady || WiFi.status()!=WL_CONNECTED)return;
   String code,hash;
+  screen.fillScreen(TFT_BLACK);
   screen.setTextDatum(TL_DATUM);
   screen.setTextFont(1);
   screen.setTextSize(2);

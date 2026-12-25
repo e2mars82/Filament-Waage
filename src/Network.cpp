@@ -27,7 +27,7 @@ void initClockZone() {
 bool timeIsValid()  {
   return time(nullptr) > 1700000000;
 }
-// Konfiguriert den gewählten Server plus zwei Fallbacks und protokolliert DNS.
+// SNTP löst den Host im Hintergrund auf, ohne den Startbildschirm zu blockieren.
 void configureNtp(bool force)  {
   if(ntpConfigured && !force)return;
   if(WiFi.status()!=WL_CONNECTED)  {
@@ -43,9 +43,6 @@ void configureNtp(bool force)  {
     ntpConfigured=true;
     return;
   }
-  IPAddress address;
-  if(WiFi.hostByName(server.c_str(),address)) debugPrintf("[NTP] DNS %s -> %s\n",server.c_str(),address.toString().c_str());
-  else debugPrintf("[NTP] DNS-Fehler für %s\n",server.c_str());
   configTzTime(NTP_TIMEZONE,server.c_str(),"pool.ntp.org","time.google.com");
   debugPrintf("[NTP] Abgleich gestartet: %s\n",server.c_str());
   ntpConfigured=true;

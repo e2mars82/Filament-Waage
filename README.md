@@ -1,10 +1,28 @@
-# Filament-Rollenwaage für ESP32 · Firmware 6.6
+# Filament-Rollenwaage für ESP32 · Firmware 6.7
 
 Die Waage erkennt Filamentrollen per NFC und zeigt Gesamtgewicht, Materialgewicht und die Änderung seit der letzten Wiegung an. Sie arbeitet lokal mit einer microSD-Karte oder synchronisiert die Rollen mit **Spulenwerk** im eigenen Netzwerk. Touchscreen und WebUI bleiben auch ohne Server nutzbar.
 
-**Neu in 6.6:** Die Waage erkennt Tags auch bei einem Versionskonflikt. Unbekannte IDs bekommen automatisch eine Rolle. Im gekoppelten Betrieb merkt sich die Waage neue IDs auf der SD-Karte, bis Spulenwerk sie bestätigt.
+**Neu in 6.7** ist die Startprüfung im Design des AMS-Terminals. Die Beleuchtung schaltet erst nach dem Zeichnen des ersten Bildes ein. Die Plattform für die automatische Tara beim Einschalten leer lassen.
 
 [Installation und Update](#installation-und-update) · [Hardware](#hardware-und-pinbelegung) · [Bedienung](#rollen-wiegen) · [Pairing](#spulenwerk-koppeln) · [Versionskonflikt](#versionskonflikt-beheben) · [Änderungen](#änderungen-seit-58)
+
+## Startprüfung
+
+![Beispiel für einen erfolgreichen Start mit Spulenwerk](Startup-6.7.png)
+
+*Beispielansicht; die IP-Adresse wurde für die Dokumentation anonymisiert.*
+
+Mint zeigt eine erfolgreiche Prüfung, Grau einen laufenden Test, lokalen Betrieb oder eine deaktivierte Funktion. Orange weist auf ein Problem oder eine notwendige Einrichtung hin. Die Ergebnisse erscheinen auch im seriellen Monitor unter `[START]`.
+
+| Anzeige | Was die Firmware prüft |
+| --- | --- |
+| WLAN | Verbindung und zugewiesene IP-Adresse. Ohne Zugang startet nach höchstens 15 Sekunden der Einrichtungs-Hotspot. |
+| NFC | PN532-Firmware, SAM-Konfiguration und bestätigtes Abschalten des Funkfelds. Kein Tag erforderlich. |
+| Wiegezelle | Nach bestätigter Funkpause drei frische HX711-Rohwerte. Die Prüfung erkennt ausbleibende Messungen, ein dauerhaftes Null- oder Einsbitmuster und ADC-Grenzwerte. Sie ersetzt keine Kalibrierung mit einem Prüfgewicht. |
+| SD-Karte | Erkennung der microSD und Laden der Rollendaten. Die Zahl der lokal geladenen Rollen erscheint vor dem Serverabgleich. |
+| Spulenwerk | Ohne Kopplung erscheint „Lokal“. „Verbunden“ setzt eine bestätigte TLS-Verbindung und einen geladenen Bestand voraus. Die Anzeige unterscheidet Kopplungsprobleme, laufenden Abgleich und Versionskonflikte. |
+
+Die Waage wartet bis zu neun Sekunden auf den ersten Serverabgleich. Bei verzögerter Antwort läuft er im Hintergrund weiter. Eine fehlende Bestätigung des abgeschalteten NFC-Felds sperrt die Gewichtsmessung wie bisher. Die Einrichtung und Fehlerbehebung bleiben über die WebUI möglich.
 
 ## Installation und Update
 
@@ -28,7 +46,7 @@ pio run -e esp32dev -t upload
 pio device monitor -b 115200
 ```
 
-Beim ersten Start mit dem WLAN **FilamentScale-…** verbinden. Das voreingestellte Passwort ist `filament123`. Unter [192.168.4.1](http://192.168.4.1) das eigene WLAN auswählen und das Passwort eingeben. Nach dem Verbinden steht die lokale IP unten rechts auf dem LCD. In der WebUI lassen sich WLAN, DHCP und statische IP ändern.
+Beim ersten Start mit dem WLAN **FilamentScale-…** verbinden. Verwende das werkseitige Einrichtungskennwort. Unter [192.168.4.1](http://192.168.4.1) das eigene WLAN auswählen und das Passwort eingeben. Nach dem Verbinden steht die lokale IP unten rechts auf dem LCD. In der WebUI lassen sich WLAN, DHCP und statische IP ändern.
 
 ## Hardware und Pinbelegung
 
@@ -53,6 +71,10 @@ Die Referenzhardware ist ein ESP32-32E mit 3,5-Zoll-Display (320 × 480 Pixel, S
 
 ## Rollen wiegen
 
+![Waagenansicht mit einer Beispielrolle](Waage-6.7.png)
+
+*Quellcodebasierte Darstellung mit fiktiven Beispielwerten; keine Aufnahme der physischen Hardware.*
+
 1. **Kalibrieren.** Die leere Waage tarieren, ein bekanntes Prüfgewicht auflegen und den HX711-Faktor in den Einstellungen korrigieren. Bei einer stabilen Anzeige ungleich null gilt `neuer Faktor = bisheriger Faktor × Anzeige / Prüfgewicht`. Anschließend Tara und Prüfgewicht erneut kontrollieren.
 2. **Rolle auflegen.** Eine bekannte NFC-ID wählt die Rolle aus und weckt das LCD. Eine neue, zuverlässig gelesene ID erhält genau eine graue Rolle mit Hersteller und Material „Unbekannt“. Das Startgewicht beträgt 0 g, bis die erste Wiegung gespeichert wird. Die Angaben lassen sich in der WebUI ergänzen.
 3. **Spule auswählen.** Am Touchscreen unter **Spule** den Typ und das Leergewicht auswählen. Der lokale Spulenkatalog ist über das Menü oben rechts in der WebUI erreichbar. Bei Kopplung verwaltet Spulenwerk die Typen zentral.
@@ -66,6 +88,12 @@ Unter **Einstellungen → Tools** lassen sich Touch, Gewichtsrundung, Status-LED
 Die Firmware unterstützt Hardware-UIDs, ältere FS1- und FS2-Kennungen und Spulenwerk-Links im NDEF-Format. Die Waage prüft vor dem Schreiben die ID erneut. Ist Seite 4 unlesbar, kann die Hardware-UID angezeigt werden. Eine unbekannte 7-Byte-UID mit unlesbaren Nutzdaten erzeugt keine zusätzliche Rolle. Unvollständige Kennungen werden nicht als neue Rollen gespeichert.
 
 Bei einem beschreibbaren NTAG21x kann Spulenwerk unter **Geräte → Spule und NFC → Handy-Link schreiben** einen Link für Android und iPhone hinterlegen. Dafür eine vom Handy erreichbare Serveradresse verwenden. Der Link ersetzt die bisherigen Tag-Daten. Bis zur Prüfung den Tag am Leser lassen. Die Waage verwendet die ersten 144 Nutzbytes und erhält den Link bei späteren Wiegungen. Das aktuelle Gewicht steht im Bestand.
+
+## Weboberfläche
+
+![WebUI der Filamentwaage mit Beispieldaten](WebUI-6.7.png)
+
+*Originale HTML/CSS/JavaScript-Oberfläche der Firmware, lokal mit fiktiven API-Daten gerendert.*
 
 ## Spulenwerk koppeln
 
@@ -114,6 +142,8 @@ Im seriellen Monitor mit **115200 Baud** die Meldungen `[PN532]`, `[NFC]`, `[HX7
 Die folgenden Tests laufen auf einem Entwicklungsrechner mit C++14-Compiler und Node.js 24. Der TLS-Test verwendet die lokale Loopback-Adresse und das historische JSON-Beispiel aus [SERVER-PROMPT.md](SERVER-PROMPT.md). Für die aktuelle Einrichtung gilt die Pairing-Anleitung oben.
 
 ```sh
+g++ -std=c++14 tests/startup.cpp -o startup
+./startup
 g++ -std=c++14 tests/tag_reader.cpp -o tag_reader
 ./tag_reader
 g++ -std=c++14 tests/phone_tag.cpp -o phone_tag
@@ -126,7 +156,8 @@ node tests/protocol.mjs
 
 | Version | Wichtigste Änderung |
 | --- | --- |
-| **6.6** | NFC-Auswahl bei Schreibsperre, automatische Rollenzuordnung, SD-Warteliste und Konfliktlösung in der WebUI |
+| **6.7** | Startbildschirm im AMS-Design mit WLAN-, PN532-, HX711-, SD- und Spulenwerk-Prüfung |
+| 6.6 | NFC-Auswahl bei Schreibsperre, automatische Rollenzuordnung, SD-Warteliste und Konfliktlösung in der WebUI |
 | 6.5 | NDEF-Handy-Links mit Leseprüfung und Erhalt bestehender Links |
 | 6.4 | Zentrale Spulentypen und blätterbare Auswahl am LCD |
 | 6.3 | Fernsteuerung, Livewerte und Uhrzeit von Spulenwerk |

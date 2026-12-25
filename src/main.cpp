@@ -1,4 +1,5 @@
 #include "App.h"
+#include "Startup.h"
 
 // Hardwarestart: Display/Touch, Status-LED, Waage, SD, NFC und Netzwerk.
 void setup()  {
@@ -33,6 +34,7 @@ void setup()  {
   screen.setRotation(DISPLAY_ROTATION);
   // Nach Reset undefinierter Bildspeicher: unsichtbar vollständig löschen.
   screen.fillScreen(TFT_BLACK);
+  Startup::begin();
   debugPrintf("[SPI] LCD/Touch: SCK=%d MISO=%d MOSI=%d | Touch CS=%d IRQ=%d\n",PIN_SPI_SCK,PIN_SPI_MISO,PIN_SPI_MOSI,PIN_TOUCH_CS,PIN_TOUCH_IRQ);
   if(ENABLE_HX711) {
     scale.begin(PIN_HX711_DOUT,PIN_HX711_SCK);
@@ -82,25 +84,22 @@ void setup()  {
     }
     debugPrintf("[WLAN] Verbinde mit gespeichertem Netzwerk %s\n",ssid.c_str());
     WiFi.begin(ssid.c_str(),pass.c_str());
-    unsigned long until=millis()+15000;
-    while(WiFi.status()!=WL_CONNECTED&&millis()<until)delay(250);
   }
-  if(WiFi.status()==WL_CONNECTED)debugPrintf("[WLAN] Verbunden: http://%s\n",WiFi.localIP().toString().c_str());
+  Startup::checkHardwareAndWifi(ssid.length()>0);
+  if(WiFi.status()==WL_CONNECTED && uint32_t(WiFi.localIP())!=0)debugPrintf("[WLAN] Verbunden: http://%s\n",WiFi.localIP().toString().c_str());
   else startWifiSetup();
   runInventorySetup();
   initClockZone();
   beginInventory();
-  syncNtpAtStart();
+  syncNtpAtStart(false);
+  Startup::finish();
   web();
   xTaskCreatePinnedToCore(networkMonitorTask,"Netzwerk",4096,nullptr,1,&networkTaskHandle,0);
   debugPrintln("[CPU] Core 0: WLAN/WebUI/Internet | Core 1: LCD/Touch/NFC/HX711");
   debugPrintln("[WEB] Server gestartet");
   InventoryLock inventory;
   draw();
-  // draw() überträgt das erste vollständige Bild synchron. Erst danach
-  // beleuchten, damit weder weißer Startbildschirm noch Zufallsdaten sichtbar sind.
-  digitalWrite(PIN_TFT_BL,HIGH);
-  debugPrintln("[LCD] Erstes Bild fertig – Hintergrundbeleuchtung EIN");
+  debugPrintln("[LCD] Startprüfung beendet – Waagenansicht aktiv");
 }
 void loop()  {
   if(!timeIsValid() && WiFi.status()==WL_CONNECTED && millis()-lastNtpAttempt>15000) syncNtpAtStart(false);
