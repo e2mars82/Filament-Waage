@@ -13,6 +13,9 @@ class InventoryLock {
 void beginInventory();
 void runInventorySetup();
 bool serverMode();
+bool usesCard();
+String startScalePairing();
+bool terminalLogin(String &ip,String &identity,String &secret);
 bool inventoryWritable();
 extern bool waitForRemoval;
 bool queueNewTag(const String &id);

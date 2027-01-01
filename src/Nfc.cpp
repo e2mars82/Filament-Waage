@@ -1,12 +1,13 @@
 #include "App.h"
 #include "NfcProtocol.h"
 #include "TagReader.h"
+#include "SharedI2c.h"
 
 bool tagIdReliable=true;
 
 namespace {
 bool fieldOffConfirmed = false;
-bool preserveNdef=false,uidOnly=false;
+bool preserveNdef=false,uidOnly=false,hardwareReliable=true;
 
 // NFC Forum Type 2, ein kurzer URI-Record. Nur die Kennung ist dauerhaft.
 String linkId(const String &url) {
@@ -51,6 +52,7 @@ bool writeLink(const String &url,const String &id) {
 // bestätigt noch nicht, dass der gewünschte Befehl ausgeführt wurde.
 bool rfConfiguration(uint8_t *command, uint8_t length) {
   if(!nfc.sendCommandCheckAck(command,length,PN532_SCAN_TIMEOUT_MS))return false;
+  SharedI2c busGuard;
   uint8_t frame[10] = {};
   if(Wire.requestFrom(int(PN532_I2C_ADDRESS),int(sizeof(frame)))!=sizeof(frame)) {
     while(Wire.available())Wire.read();
@@ -120,7 +122,7 @@ bool initNfc() {
   }
   debugPrintf("[PN532] %s | Reset GPIO%d: %s\n",nfcReady?"bereit, Feld AUS":"Initialisierung fehlgeschlagen",
               PN532_RESET_PIN,ENABLE_PN532_RESET?"aktiv":"deaktiviert");
-  return nfcReady;
+  return nfcReady.load();
 }
 
 String scanNfc() {
@@ -146,9 +148,7 @@ bool writeTag(const Roll &roll,const String &link)  {
   // vergleichen, damit niemals versehentlich eine andere Rolle beschrieben wird.
   bool selected=beginFieldSession();
   if(selected) {
-    const bool previousReliability=tagIdReliable;
-    selected=readTagHardware()==roll.id && tagIdReliable && !uidOnly;
-    tagIdReliable=previousReliability;
+    selected=readTagHardware()==roll.id && hardwareReliable && !uidOnly;
   }
   if(!selected) {
     endFieldSession();
@@ -183,7 +183,7 @@ bool writeTag(const Roll &roll,const String &link)  {
 String readTagHardware() {
   preserveNdef=false;
   uidOnly=false;
-  tagIdReliable=true;
+  hardwareReliable=true;
   if(!ENABLE_PN532 || !nfcReady)return "";
   uint8_t uid[10]={},len=0;
   if(!nfc.readPassiveTargetID(PN532_MIFARE_ISO14443A,uid,&len,PN532_SCAN_TIMEOUT_MS))return "";
@@ -208,13 +208,18 @@ String readTagHardware() {
   }
   if(tag.format==TagReader::Format::UidOnly || tag.format==TagReader::Format::Incomplete) {
     uidOnly=true;
-    tagIdReliable=tag.format==TagReader::Format::UidOnly && (len==4 || findRoll(hardwareId));
+    // Inventory is shared with the web/server and UI. Never hold its lock
+    // across PN532 waits; only the in-memory UID lookup needs protection.
+    { InventoryLock inventory;
+      hardwareReliable=tag.format==TagReader::Format::UidOnly && (len==4 || findRoll(hardwareId)); }
     debugPrintf("[NFC] %s: Nutzdaten unvollständig (Seite %u), kein Schreiben\n",
                 hardwareId.c_str(),tag.failedPage);
-    if(!tagIdReliable && tag.format==TagReader::Format::Incomplete)return "";
+    if(!hardwareReliable && tag.format==TagReader::Format::Incomplete)return "";
   }
   if(!id.length() || id.length()>120)return "";
   for(char c:id)if((unsigned char)c<32 || c=='<' || c=='>')return "";
   rgbReadOk();
   return id;
 }
+
+bool hardwareTagReliability(){return hardwareReliable;}

@@ -1,4 +1,4 @@
-// Netzwerk im Bestands-Worker. Hardwarebefehle nur im Hauptloop unter InventoryLock.
+// Netzwerk im Bestands-Worker. Hardwarebefehle am Hosyond im Sensor-Worker.
 #include "App.h"
 #include <WiFiClientSecure.h>
 #include <sys/time.h>
@@ -57,6 +57,7 @@ void remoteSampleReady() {
 
 // Der HX711 hat einen frischen Messwert. Kein dauerhaft vorgemerktes Remote-Tara.
 bool remoteTareDue(long raw) {
+  if(Ams::active())return false;
   if(action!="tare" || timedOut() || lastScanFinishedAt==scanBefore || restartAt)return false;
   if(!inventoryWritable() || activeId.length() || lastScannedId.length() || !fresh() ||
       fabsf(liveWeight-value)>3 || fabs((double(raw)-scale.get_offset())/scale.get_scale()-value)>3) {
@@ -68,8 +69,19 @@ bool remoteTareDue(long raw) {
   return true;
 }
 
+#ifdef HOSYOND
+void remoteWriteFinished(bool ok){
+  if(action=="writePending")finish(ok?"Tag bestaetigt. Vorhandene Handy-Links bleiben erhalten.":"Schreiben fehlgeschlagen. Tag pruefen.");
+  else if(action=="linkPending")finish(ok?"Handy-Link geschrieben und geprueft.":"Schreiben fehlgeschlagen. Tag und Speicherplatz pruefen.");
+}
+#endif
 void serviceRemote() {
   if(!action.length())return;
+#ifdef HOSYOND
+  // Do not acknowledge or time out an accepted write while hardware is busy.
+  if(action=="writePending"||action=="linkPending")return;
+#endif
+  if(Ams::active()){finish("AMS-Terminal aktiv.");return;}
   if(restartAt || !serverMode()) {finish("Waage nicht verfügbar.");return;}
   if(action=="waitSync") {
     if(inventoryWritable())finish("Bestand synchronisiert.");
@@ -120,12 +132,23 @@ void serviceRemote() {
   if(action=="link" || action=="write" || action=="spool" || action=="save") {
     if(!canWrite()){finish("Rolle oder Bestand geändert. Abgebrochen.");return;}
     Roll *r=findRoll(target);
+#ifdef HOSYOND
+    if(action=="link" || action=="write"){
+      if(action=="link" && !phoneLink.length()){finish("Handy-Link fehlt.");return;}
+      if(tagWriteBusy())return;
+      if(requestTagWrite(*r,action=="link"?phoneLink:String(),true))
+        action=action=="link"?"linkPending":"writePending";
+      else finish("NFC-Schreibauftrag nicht angenommen.");
+      return;
+    }
+#else
     if(action=="link"){
       finish(phoneLink.length() && writeTag(*r,phoneLink)?"Handy-Link geschrieben und geprüft.":"Schreiben fehlgeschlagen. Tag und Speicherplatz prüfen.");return;
     }
     if(action=="write"){
       finish(writeTag(*r)?"Tag bestätigt. Vorhandene Handy-Links bleiben erhalten.":"Schreiben fehlgeschlagen. Tag prüfen.");return;
     }
+#endif
     if(action=="spool"){
       for(const auto &type:spoolTypes)if(type.name==spoolName) {
         r->spoolType=type.name;r->spoolWeight=type.weight;
@@ -165,7 +188,7 @@ void pollRemote(const String &host,const String &device,const String &key,const 
     d["clock"]=clockText();
     if(timeSet)d["syncAge"]=(millis()-syncedAt)/1000;
     d["revision"]=revision;d["writable"]=inventoryWritable();
-    d["reader"]=nfcReady;
+    d["reader"]=nfcReady.load();
     d["led"]=rgbEnabled.load();
     d["nfc"]=scanCompleted && millis()-lastScanFinishedAt<3000?lastScannedId:String();
     if(fresh() && sampleTag==lastScannedId)d["gross"]=liveWeight;

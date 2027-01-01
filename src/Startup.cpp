@@ -2,6 +2,9 @@
 #include "Startup.h"
 
 extern bool localReadFailed;
+#ifdef HOSYOND
+bool panelReady=false;
+#endif
 
 namespace Startup {
 namespace {
@@ -35,6 +38,7 @@ void footer(const String &value,uint16_t color=gray) {
 void animate() {
   int next=int((millis()/180)%5);
   if(dot==next)return;
+  DisplayUpdate update;
   dot=next;
   for(int i=0;i<5;i++)screen.fillCircle(center-28+14*i,wide?247:274,3,i==dot?mint:card);
 }
@@ -70,6 +74,7 @@ void begin() {
   }
   footer(String("v")+FIRMWARE_VERSION+"   Plattform leer lassen");
   // Erst nach dem vollständigen ersten Bild beleuchten.
+  flushPanel();
   digitalWrite(PIN_TFT_BL,HIGH);
 }
 
@@ -78,7 +83,8 @@ void checkHardwareAndWifi(bool configured) {
   if(!ENABLE_PN532)row(Nfc,"Deaktiviert",gray);
   else row(Nfc,readerOk?"PN532 bereit":"PN532 Fehler",readerOk?mint:amber);
   if(!ENABLE_SD_CARD)row(Sd,"Deaktiviert",gray);
-  else if(!sdReady || localReadFailed)row(Sd,sdReady?"Lesefehler":"Keine Karte",amber);
+  else if(!sdReady)row(Sd,preferences.isKey("swLogin")?"Serverbetrieb":"Optional",gray);
+  else if(localReadFailed)row(Sd,"Lesefehler",amber);
   else row(Sd,String("Bereit, ")+String(rolls.size())+" Rollen",mint);
   wifiLine(configured);
   bool wifiDone=!configured || online();
@@ -119,6 +125,7 @@ void checkHardwareAndWifi(bool configured) {
             if(samples.valid()) {
               // Wie im Messbetrieb kommt die Tara aus genau einer Wandlung.
               scale.set_offset(samples.latest);
+              sound(Cue::Tare);
               tareRequested.store(false);
               hxReady=true;
               row(Cell,"HX711 bereit",mint);
@@ -163,8 +170,16 @@ void finish() {
     delay(30);
   }
   bool warning=false;
+#ifdef HOSYOND
+  warning=!panelReady;
+#endif
   for(auto color:colors)warning|=color==amber;
   footer(wifiSetupMode?"WLAN einrichten: FilamentScale":warning?"Hinweise in WebUI pruefen":"Waage bereit",warning?amber:mint);
+#ifdef HOSYOND
+  if(!panelReady)footer("Touch nicht erkannt",amber);
+#endif
+  flushPanel();
+  sound(warning?Cue::Error:Cue::Ready);
   uint32_t shown=millis();
   while(millis()-shown<(warning?3200UL:1500UL)) {
     if(wifiSetupMode)dns.processNextRequest();

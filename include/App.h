@@ -11,7 +11,11 @@
 #include <MD5Builder.h>
 #include <SPI.h>
 #include <Wire.h>
+#ifdef HOSYOND
+#include <SD_MMC.h>
+#else
 #include <SD.h>
+#endif
 #include <FS.h>
 #include <ArduinoJson.h>
 #include <AsyncTCP.h>
@@ -21,6 +25,7 @@
 #include <Adafruit_PN532.h>
 #include "Config.h"
 #include "Inventory.h"
+#include "Ams.h"
 #include "SensorTiming.h"
 #include "lang/lang_de.h"
 #include "lang/lang_en.h"
@@ -47,8 +52,8 @@ constexpr int TOUCH_CAL_X[4]= {
 constexpr int TOUCH_CAL_Y[4]= {
   30,30,450,450
 };
-constexpr uint16_t C_BG=0x1082, C_PANEL=0x18E3, C_HEADER=0x0861, C_TEXT=0xFFFF, C_MUTED=0xBDF7;
-constexpr uint16_t C_BLUE=0x3D7F, C_GREEN=0x05E0, C_ORANGE=0xFD20, C_RED=0xF986;
+constexpr uint16_t C_BG=0x08E4, C_PANEL=0x19EB, C_HEADER=0x08E4, C_TEXT=0xFFFF, C_MUTED=0xB658;
+constexpr uint16_t C_BLUE=0x2353, C_GREEN=0x56D7, C_ORANGE=0xFD88, C_RED=0xCA6A;
 constexpr uint16_t C_PRESSED=0x4208;
 
 extern std::vector<Roll> rolls;
@@ -57,7 +62,42 @@ extern std::vector<SpoolType> spoolTypes;
 extern HX711 scale;
 extern SPIClass sdSpi;
 extern Adafruit_PN532 nfc;
+#ifdef HOSYOND
+extern TFT_eSprite screen;
+void flushPanel();
+void startPanelUpdates();
+void servicePanel();
+bool panelPending();
+bool panelRowsPending(int top,int bottom);
+bool scaleServerOnline();
+void updateRows(int top,int bottom);
+void startSensorWorker();
+void consumeSensorScan();
+bool requestTagWrite(const Roll &roll,const String &link="",bool remote=false);
+bool tagWriteBusy();
+const char *tagWriteStatus();
+bool sensorWorkerRunning();
+void remoteWriteFinished(bool ok);
+void recordTouchPoll();
+#else
 extern TFT_eSPI screen;
+inline void flushPanel(){}
+#endif
+struct DisplayUpdate { ~DisplayUpdate(){flushPanel();} };
+enum class Cue { Tap, Tag, Tare, Panel, Ready, Error };
+#ifdef HOSYOND
+bool startTouch();
+#include "TouchContact.h"
+TouchContact readContact(uint16_t &x,uint16_t &y);
+void startSound();
+void sound(Cue cue);
+extern bool panelReady;
+bool makeFrame();
+void startPanel();
+void flushReadings(bool clockChanged,bool roll);
+#else
+inline void sound(Cue){}
+#endif
 extern AsyncWebServer server;
 extern DNSServer dns;
 extern Preferences preferences;
@@ -83,8 +123,9 @@ extern uint8_t entryStep;
 extern String selectedMaterial;
 extern unsigned long lastSerialReport;
 extern bool sdReady, wifiSetupMode;
-extern bool nfcReady;
+extern std::atomic<bool> nfcReady;
 extern bool tagIdReliable;
+bool hardwareTagReliability();
 extern volatile bool internetAvailable;
 extern TaskHandle_t networkTaskHandle;
 extern bool hxReady;

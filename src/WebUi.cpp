@@ -11,11 +11,12 @@ const char INVENTORY_STATUS[] PROGMEM=R"HTML(
   status.setAttribute('role','status');
   section.append(status);
   const reader=document.createElement('div'), resolve=document.createElement('button');
+  let hasCard=false;
   resolve.hidden=true;
   resolve.style.display='none';
   resolve.textContent='Offene Änderung sichern und Spulenwerk-Stand laden';
   resolve.onclick=async()=>{
-    if(!confirm('Serverbestand übernehmen? Die alte Änderung wird auf SD archiviert, nicht übertragen. Neue vorgemerkte NFC-IDs werden anschließend ergänzt. Vorher die Rolle abnehmen.'))return;
+    if(!confirm(hasCard?'Serverbestand übernehmen? Die alte Änderung wird auf SD archiviert, nicht übertragen. Neue vorgemerkte NFC-IDs werden anschließend ergänzt. Vorher die Rolle abnehmen.':'Offene Änderung im Arbeitsspeicher verwerfen und den Serverbestand laden?'))return;
     resolve.disabled=true;
     try{
       const r=await fetch('/api/inventory/resolve',{method:'POST',headers:{'X-Setup':'1'}});
@@ -46,11 +47,11 @@ const char INVENTORY_STATUS[] PROGMEM=R"HTML(
       const unlink=state.paired, local=unlink && state.fallback;
       button.textContent=local?'Nur auf der Waage entkoppeln':unlink?'Von Spulenwerk entkoppeln':'Mit Spulenwerk koppeln';
       if(!restart)note.textContent=local?'Serverzugang in Spulenwerk unter Geräte separat prüfen und bei Bedarf entziehen.':
-        unlink?'Beim Entkoppeln bleibt der letzte synchronisierte Bestand auf der SD-Karte erhalten.':
+        unlink?(state.card?'Beim Entkoppeln bleibt der letzte synchronisierte Bestand auf der SD-Karte erhalten.':'Der Bestand bleibt in Spulenwerk. Ohne SD werden lokale Rollen nicht dauerhaft gespeichert.'):
         'Starte das Pairing auch in Spulenwerk unter Geräte. Beide Seiten haben fünf Minuten Zeit.';
       button.onclick=async()=>{
         if(unlink && !confirm(local?'Lokalen Schlüssel entfernen? Der Serverzugang kann weiterhin bestehen.':
-          'Zugang in Spulenwerk entziehen und mit dem letzten SD-Bestand lokal weiterarbeiten?'))return;
+          'Zugang für Waage und AMS entziehen? Der Serverbestand bleibt erhalten.'))return;
         busy=true;
         button.disabled=true;
         try{
@@ -77,11 +78,16 @@ const char INVENTORY_STATUS[] PROGMEM=R"HTML(
   async function update(){
     try {
       const state=await (await fetch('/api/inventory/status',{cache:'no-store'})).json();
+      hasCard=state.card;
+      resolve.textContent=hasCard?'Offene Änderung sichern und Spulenwerk-Stand laden':'Lokale Änderung verwerfen und Serverstand laden';
       showLink(state);
       reader.textContent=(state.reader?'PN532 bereit':'PN532 nicht bereit')+
-        (state.tag?' · NFC: '+state.tag:'')+(state.queued?' · Neue Rollen auf SD: '+state.queued:'')+
+        (state.tag?' · NFC: '+state.tag:'')+(state.queued?' · Neue Rollen ausstehend: '+state.queued:'')+
         (state.queueError?' · NFC-Sicherung fehlgeschlagen, SD prüfen':'')+
-        (state.backup?' · SD-Sicherung: '+state.backup:'');
+        (state.backup?' · SD-Sicherung: '+state.backup:'')+
+        (state.nfcWrite==='pending'?' · NFC-Schreiben läuft':
+         state.nfcWrite==='ok'?' · NFC-Schreiben abgeschlossen':
+         state.nfcWrite==='failed'?' · NFC-Schreiben fehlgeschlagen, Tag prüfen':'');
       resolve.hidden=!state.conflict;
       resolve.style.display=state.conflict?'block':'none';
       resolve.disabled=!!state.restoring;
@@ -93,7 +99,7 @@ const char INVENTORY_STATUS[] PROGMEM=R"HTML(
           document.querySelectorAll('#spoolList button, #list button').forEach(b=>b.hidden=true);
         }
       }
-      status.textContent='Filamentverwaltung · '+state.mode+' · '+state.status+(state.writable?'':' · Bearbeitung gesperrt');
+      status.textContent='Filamentverwaltung · '+state.mode+(state.paired?(state.card?' + SD':' ohne SD'):'')+' · '+state.status+(state.paired && !state.card && state.pending?' · Nicht ausschalten':'')+(state.writable?'':' · Bearbeitung gesperrt');
       status.style.color=state.writable?'#075985':'#a34108';
     }catch{status.textContent='Speicherstatus nicht erreichbar';}
     setTimeout(update,3000);
@@ -104,7 +110,10 @@ const char INVENTORY_STATUS[] PROGMEM=R"HTML(
     const response=await original(url,options);
     if(typeof url==='string' && /^\/api\/(roll|spools|weigh)\b/.test(url) && ['POST','DELETE'].includes(options?.method)){
       if(!response.ok){alert('Speichern fehlgeschlagen. Bitte Speicherstatus prüfen.');throw Error('Speicherfehler');}
-      if(response.status===202)status.textContent='Server · Übertragung ausstehend';
+      if(response.status===202){
+        const result=await response.clone().json().catch(()=>({}));
+        status.textContent=result.nfc==='pending'?'Gewicht gespeichert · NFC-Schreiben ausstehend':'Server · Übertragung ausstehend';
+      }
     }
     return response;
   };
@@ -286,14 +295,28 @@ void web()  {
   });
   server.on("/api/weigh",HTTP_POST,[](AsyncWebServerRequest*q) {
     InventoryLock inventory;
+    if(Ams::active()){q->send(409);return;}
     if(!inventoryWritable()) { q->send(503,"application/json","{\"error\":\"Bestand gesperrt\"}"); return; }
     String id=q->arg("id");
+#ifdef HOSYOND
+    if(ENABLE_PN532 && (tagWriteBusy() || !sensorWorkerRunning())){
+      q->send(503,"application/json","{\"error\":\"NFC-Schreibauftrag belegt oder nicht bereit\"}");return;
+    }
+#endif
     if(Roll*r=findRoll(id)) {
       r->previous=r->weight;
       r->weight=max(0.0F,q->hasArg("weight")?q->arg("weight").toFloat():liveWeight-r->spoolWeight);
       saveDb();
+#ifdef HOSYOND
+      if(inventoryResult()!=507 && ENABLE_PN532){
+        const bool queued=requestTagWrite(*r);
+        q->send(queued?202:503,"application/json",queued?"{\"nfc\":\"pending\"}":"{\"nfc\":\"failed\"}");
+        return;
+      }
+#else
       bool written=inventoryResult()!=507 && writeTag(*r);
       debugPrintf("[NFC] Daten nach Web-Wiegen schreiben: %s\n",written?"OK":"FEHLER");
+#endif
     }
     q->send(inventoryResult());
   });
@@ -303,18 +326,27 @@ void web()  {
     // Ruhephase unterbrechen. Die zyklische Erkennung aktualisiert die Auswahl.
     String id;
     {
+#ifndef HOSYOND
       SensorLock lock(pdMS_TO_TICKS(1000));
       if(!lock) {
         q->send(503,"application/json","{\"id\":\"\",\"error\":\"Sensoren belegt, bitte erneut versuchen\"}");
         return;
       }
+#endif
       if(scanCompleted && uint32_t(millis()-lastScanFinishedAt)<=3*NFC_READ_INTERVAL_MS)
         id=lastScannedId;
     }
     q->send(200,"application/json",String("{\"id\":\"")+esc(id)+"\",\"exists\":"+(findRoll(id)?"true":"false")+"}");
   });
+#ifdef HOSYOND
+  server.on("/api/nfc/write-status",HTTP_GET,[](AsyncWebServerRequest*q){
+    InventoryLock guard;
+    q->send(200,"application/json",String("{\"nfc\":\"")+tagWriteStatus()+"\"}");
+  });
+#endif
   server.on("/api/touch/calibrate",HTTP_POST,[](AsyncWebServerRequest*q) {
     InventoryLock inventory;
+    if(Ams::active()){q->send(409);return;}
     touchCalStep=0;
     debugPrintln("[TOUCH] Kalibrierung gestartet");
     draw();
@@ -331,7 +363,7 @@ void web()  {
     q->send(200,"application/json","{\"ok\":true}");
   });
   server.on("/api/settings/ntp",HTTP_GET,[](AsyncWebServerRequest*q) {
-    String ntp=preferences.getString("ntp","de.pool.ntp.org");
+    String ntp=preferences.isKey("ntp")?preferences.getString("ntp","de.pool.ntp.org"):String("de.pool.ntp.org");
     q->send(200,"application/json",String("{\"server\":\"")+esc(ntp)+"\",\"time\":\""+clockText()+"\"}");
   });
   server.on("/api/settings/ntp/sync",HTTP_POST,[](AsyncWebServerRequest*q) {

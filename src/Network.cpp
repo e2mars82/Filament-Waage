@@ -34,7 +34,7 @@ void configureNtp(bool force)  {
     debugPrintln("[NTP] Kein WLAN – Abgleich wird wiederholt");
     return;
   }
-  String server=preferences.getString("ntp","de.pool.ntp.org");
+  String server=preferences.isKey("ntp")?preferences.getString("ntp","de.pool.ntp.org"):String("de.pool.ntp.org");
   server.trim();
   if(!server.length())server="de.pool.ntp.org";
   if(serverMode()) {

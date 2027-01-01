@@ -19,6 +19,7 @@ uint16_t color565(const String &hex) {
 }
 // Herstellersequenz aus LCDWIKI ST7796_Init.txt. Der ST7796U benötigt diese
 // Power-, Gamma- und Command-Set-Konfiguration zusätzlich zur Standardinitialisierung.
+#ifndef HOSYOND
 void lcdCommand(uint8_t command, const uint8_t *data, size_t length)  {
   SPI.beginTransaction(SPISettings(40000000,MSBFIRST,SPI_MODE0));
   digitalWrite(PIN_TFT_CS,LOW);
@@ -88,6 +89,7 @@ void initSt7796u()  {
   delay(120);
   lcdCommand(0x29);
 }
+#endif
 void label(const String &text, int x, int y, uint16_t color)  {
   screen.setTextSize(1);
   screen.setTextColor(color);
@@ -95,18 +97,27 @@ void label(const String &text, int x, int y, uint16_t color)  {
   screen.print(text);
 }
 void button(int x,int y,int w,int h,const String &text,uint16_t color)  {
-  int size=text.length()>8?1:2;
-  int charWidth=size==1?6:12;
-  screen.fillRoundRect(x,y,w,h,8,color);
-  screen.setTextColor(C_TEXT);
-  screen.setTextSize(size);
-  int tx=x+(w-text.length()*charWidth)/2;
-  screen.setCursor(tx,y+(h-(size==1?8:16))/2);
-  screen.print(text);
+  screen.fillRoundRect(x,y,w,h,11,color);
+  screen.setTextSize(1);
+  screen.setTextDatum(MC_DATUM);
+  screen.setTextColor(color==C_GREEN?C_BG:color==C_PRESSED?C_MUTED:C_TEXT);
+#ifdef HOSYOND
+  screen.drawString(text,x+w/2,y+h/2,screen.textWidth(text,4)<=w-12?4:2);
+#else
+  screen.drawString(text,x+w/2,y+h/2,2);
+#endif
+  screen.setTextDatum(TL_DATUM);
+  screen.setTextFont(1);
 }
 void buttonPressed(int x,int y,int w,int h,const String &text) {
   button(x,y,w,h,text,C_PRESSED);
+#ifdef HOSYOND
+  updateRows(y,y+h);
+  servicePanel();
+#else
+  flushPanel();
   delay(60);
+#endif
 }
 // Einheitliche Gewichtsformatierung für WebUI und LCD: 0 oder 1 Nachkommastelle
 // wird in den Einstellungen gewählt; auf dem LCD wird das deutsche Komma genutzt.
@@ -117,23 +128,109 @@ String formatWeightLcd(float value) {
   text.replace(".",",");
   return text;
 }
-static size_t spoolOffset=0;
+namespace {
+size_t spoolOffset=0;
+bool pairingOpen=false;
+bool drawnWritable=false,drawnSample=false;
+String pairNotice;
+
+// Gleiche Geometrie für Darstellung und Berührung, auch in den Zwischenräumen.
+struct Tile {
+  int x,y;
+  int w=146,h=55;
+  bool hit(int px,int py)const{return px>=x && px<x+w && py>=y && py<y+h;}
+  void show(const String &title,uint16_t color)const{button(x,y,w,h,title,color);}
+  void press(const String &title)const{buttonPressed(x,y,w,h,title);}
+};
+constexpr Tile zeroTile{10,334}, weighTile{164,334}, spoolTile{10,397}, modeTile{164,397};
+
+#ifdef HOSYOND
+constexpr Tile terminal{10,397}, scaleAction{164,334,146,118}, spoolChoice{181,200,121,49};
+
+void linkIcon(){
+  bool paired=serverMode();
+  auto color=paired?(scaleServerOnline()?C_GREEN:C_ORANGE):C_MUTED;
+  // Zwei Kettenglieder mit gemeinsamem Steg bei aktiver Kopplung.
+  screen.fillRect(169,6,36,26,C_HEADER);
+  int gap=paired?0:5;
+  for(int i=0;i<2;++i){
+    screen.drawRoundRect(173-gap+i,13+i,17-2*i,12-2*i,6-i,color);
+    screen.drawRoundRect(184+gap+i,13+i,17-2*i,12-2*i,6-i,color);
+  }
+  if(paired){
+    screen.fillRect(182,16,10,6,C_HEADER);
+    screen.fillRoundRect(180,18,14,2,1,color);
+  }
+}
+#else
+constexpr Tile terminal=modeTile, scaleAction=weighTile, spoolChoice=spoolTile;
+#endif
+void spoolIcon(int x,int y,uint16_t color){
+  screen.fillCircle(x,y,13,color);
+  screen.drawCircle(x,y,13,C_MUTED);
+  screen.drawCircle(x,y,9,C_BG);
+  screen.fillCircle(x,y,5,C_BG);
+  screen.drawFastHLine(x,y+12,17,color);
+}
+void pairPage(){
+  screen.fillScreen(C_BG);
+  screen.setTextSize(1);
+  screen.setTextDatum(MC_DATUM);
+  screen.setTextColor(C_GREEN);
+  screen.drawString("Spulenwerk",160,44,4);
+  screen.fillRoundRect(10,84,300,222,14,C_PANEL);
+  screen.setTextColor(C_TEXT);
+#ifdef HOSYOND
+  if(serverMode()){
+    screen.drawString("Waage und AMS gekoppelt",160,136,2);
+    screen.setTextColor(scaleServerOnline()?C_GREEN:C_ORANGE);
+    screen.drawString(!WiFi.isConnected()?"WLAN offline":!scaleServerOnline()?"Server nicht erreichbar":inventoryWritable()?"Bestand bereit":"Bestand nicht beschreibbar",160,185,2);
+    screen.setTextColor(C_MUTED);
+    screen.drawString(usesCard()?"Spulenwerk + SD":"Spulenwerk ohne SD",160,235,2);
+    screen.setTextDatum(TL_DATUM);
+    spoolTile.show("Zur Waage",C_PANEL);
+    return;
+  }
+#endif
+  screen.drawString("Waage und AMS verbinden",160,116,2);
+  screen.drawString("1. Plattform leeren",160,160,2);
+  screen.drawString("2. Koppeln und neu starten",160,194,2);
+  screen.drawString("3. In Spulenwerk unter Filamentwaagen",160,228,2);
+  screen.drawString("die PIN vom Display eingeben",160,251,2);
+  screen.setTextColor(C_MUTED);
+  screen.drawString(sdReady?"SD-Bestand wird abgeglichen":"Serverbetrieb ohne SD-Karte",160,331,2);
+  screen.setTextColor(C_ORANGE);
+  screen.drawString(pairNotice,160,364,2);
+  screen.setTextDatum(TL_DATUM);
+  spoolTile.show("Abbrechen",C_PANEL);
+  modeTile.show("Koppeln",C_GREEN);
+}
+}
+
 void draw()  {
+  if(Ams::active()){Ams::paint();return;}
+  DisplayUpdate update;
+  if(pairingOpen && touchCalStep>=4){pairPage();return;}
   if(spoolMenu) {
-    screen.fillScreen(C_BG);screen.setTextColor(C_TEXT);screen.setTextSize(2);screen.setCursor(22,30);screen.print("Spulengewicht");screen.setTextSize(1);screen.setCursor(22,55);screen.print("Wert fuer aktive Rolle waehlen");
+    screen.fillScreen(C_BG);
+    screen.setTextSize(2);screen.setTextColor(C_TEXT);
+    screen.setCursor(12,21);screen.print("Spulenart");
+    screen.setTextSize(1);screen.setTextColor(C_MUTED);
+    screen.setCursor(12,50);screen.print("Leergewicht vom Gesamtgewicht abziehen");
     if(spoolOffset>=spoolTypes.size())spoolOffset=0;
-    for(size_t i=spoolOffset;i<spoolTypes.size()&&i<spoolOffset+6;i++) {
-      int bx=20+(i%2)*150,by=90+((i-spoolOffset)/2)*85;
-      screen.fillRoundRect(bx,by,130,62,8,C_BLUE);screen.setTextColor(C_TEXT);
-      // Der Spulenname ist bewusst doppelt so groß wie das Gewicht.
-      screen.setTextSize(2);screen.setCursor(bx+8,by+10);screen.print(spoolTypes[i].name.substring(0,10));
-      screen.setTextSize(1);screen.setCursor(bx+8,by+43);screen.printf("%.0f g",spoolTypes[i].weight);
+    for(size_t i=spoolOffset;i<spoolTypes.size()&&i<spoolOffset+6;i++){
+      int bx=10+(i%2)*154,by=76+((i-spoolOffset)/2)*82;
+      screen.fillRoundRect(bx,by,146,74,11,C_PANEL);
+      screen.setTextSize(2);screen.setTextColor(C_TEXT);
+      screen.setCursor(bx+9,by+14);screen.print(spoolTypes[i].name.substring(0,10));
+      screen.setTextSize(1);screen.setTextColor(C_GREEN);
+      screen.setCursor(bx+10,by+48);screen.printf("%.0f g",spoolTypes[i].weight);
     }
-    if(spoolOffset)button(20,350,95,44,"Zurueck",C_BLUE);
-    if(spoolOffset+6<spoolTypes.size())button(205,350,95,44,"Weiter",C_BLUE);
-    screen.setTextSize(1);screen.setCursor(135,368);
-    screen.printf("%u / %u",unsigned(spoolOffset/6+1),unsigned((spoolTypes.size()+5)/6));
-    button(20,410,280,44,"Abbrechen",C_PANEL);
+    zeroTile.show("Vorherige",spoolOffset?C_BLUE:C_PRESSED);
+    weighTile.show("Weitere",spoolOffset+6<spoolTypes.size()?C_BLUE:C_PRESSED);
+    spoolTile.show("Abbrechen",C_PANEL);
+    screen.setTextColor(C_MUTED);screen.setCursor(204,421);
+    screen.printf("Seite %u / %u",unsigned(spoolOffset/6+1),unsigned((spoolTypes.size()+5)/6));
     return;
   }
   if(touchCalStep<4)  {
@@ -157,22 +254,32 @@ void draw()  {
   screen.fillRect(0,0,320,36,C_HEADER);
   screen.setTextColor(C_TEXT);
   screen.setTextSize(2);
-  screen.setCursor(10,10);
-  screen.print(LangDE::APP);
+  spoolIcon(23,20,C_GREEN);
+  screen.setCursor(48,13);
+#ifdef HOSYOND
+  screen.setTextSize(1);
+  screen.setTextColor(C_GREEN);
+  screen.drawString("SPULENWERK",44,11,2);
+  linkIcon();
+  screen.setTextFont(1);
+  screen.setTextColor(C_TEXT);
+#else
+  screen.print("Spulenwerk");
+#endif
   screen.setTextSize(1);
   screen.setCursor(210,14);
   screen.print(clockText());
   drawBattery(290,13);
   screen.fillRoundRect(10,48,145,96,10,C_PANEL);
   screen.fillRoundRect(165,48,145,96,10,C_PANEL);
-  label("GESAMTGEWICHT",22,62);
+  label("Gesamtgewicht",22,62);
   screen.setTextColor(C_TEXT);
   screen.setTextSize(3);
   screen.setCursor(22,88);
   if(hxHasSample)screen.print(formatWeightLcd(liveWeight));
   else screen.print(formatWeightLcd(0));
   screen.setTextSize(1);screen.print(" g");
-  label("MATERIAL",177,62);
+  label("Material",177,62,C_GREEN);
   screen.setTextColor(C_TEXT);
   screen.setTextSize(3);
   screen.setCursor(177,88);
@@ -180,11 +287,10 @@ void draw()  {
   else screen.print(formatWeightLcd(0));
   screen.setTextSize(1);screen.print(" g");
   Roll*r=findRoll(activeId);
-  screen.fillRoundRect(10,156,300,170,10,C_PANEL);
+  screen.fillRoundRect(10,154,300,168,13,C_PANEL);
   if(r) {
     label(tagQueued(activeId)?"NEUE ROLLE - SYNC OFFEN":inventoryWritable()?"AKTIVE ROLLE":"NFC ERKANNT - NUR LESEN",22,170,C_GREEN);
-    screen.fillCircle(286,178,10,color565(r->color));
-    screen.drawCircle(286,178,10,C_TEXT);
+    spoolIcon(282,181,color565(r->color));
     screen.setTextColor(C_MUTED);
     screen.setTextSize(1);
     screen.setCursor(22,187);
@@ -193,12 +299,18 @@ void draw()  {
     screen.setTextColor(C_TEXT);
     screen.setTextSize(2);
     screen.setCursor(22,204);
-    screen.print(r->material);
+    screen.print(r->material.substring(0,13));
     screen.setCursor(22,229);
-    screen.print(r->maker);
-    label("SPULE: "+r->spoolType,190,222);
+    screen.print(r->maker.substring(0,13));
+#ifdef HOSYOND
+    screen.fillRoundRect(181,200,121,49,8,C_BG);
+    screen.fillTriangle(285,222,295,222,290,228,C_GREEN);
+    label(r->spoolType.length()?r->spoolType.substring(0,15):String("Spulenart"),190,211,C_GREEN);
+#else
+    label(r->spoolType.substring(0,17),190,213);
+#endif
     label(String(r->spoolWeight,0)+" g Offset",190,232);
-    label("VERBRAUCH SEIT LETZTER WIEGUNG",22,258);
+    label("Verbrauch seit letzter Wiegung",22,258);
     screen.setTextColor(C_ORANGE);
     screen.setTextSize(2);
     screen.setCursor(22,274);
@@ -218,16 +330,34 @@ void draw()  {
       screen.print(activeId.substring(0,42));
       screen.setCursor(22,244);
       screen.print(waitForRemoval?"Rolle bitte abnehmen":!tagIdReliable?"Tag-Daten nicht lesbar":!inventoryWritable()?"Bestand gesperrt - nur Anzeige":"Neue Rolle: Auswahl im WebUI");
-    } else screen.print("NFC-Tag an Leser halten");
+    } else {
+      spoolIcon(160,194,C_GREEN);
+      screen.setCursor(58,228);screen.print("Rolle auflegen");
+      label("NFC-Tag am Leser platzieren",79,266);
+    }
   }
-  button(6,344,74,62,"TARA",C_GREEN);
-  // Ohne aktive Rolle ist kein Spulengewicht wählbar. Die frei werdende Fläche
-  // nutzt der größere Wiegen-Button; NFC-Tags werden weiterhin automatisch gelesen.
-  if(r) {
-    button(84,344,152,62,"WIEGEN",inventoryWritable()?C_GREEN:C_MUTED);
-    button(240,344,74,62,"SPULE",inventoryWritable()?C_BLUE:C_MUTED);
+  drawnWritable=inventoryWritable();
+  drawnSample=hxHasSample;
+  const bool writable=r && drawnWritable;
+  zeroTile.show("Tara",ENABLE_HX711?C_BLUE:C_PRESSED);
+#ifdef HOSYOND
+  scaleAction.show(tagWriteBusy()?"NFC ...":"Wiegen",writable && hxHasSample && !tagWriteBusy()?C_GREEN:C_PRESSED);
+#else
+  scaleAction.show("Wiegen",writable && hxHasSample?C_GREEN:C_PRESSED);
+#endif
+#ifndef HOSYOND
+  if(r)spoolTile.show("Spulenart",writable?C_BLUE:C_PRESSED);
+  else {
+    screen.fillRoundRect(10,397,146,55,11,C_PANEL);
+    screen.fillCircle(26,424,4,serverMode()&&!inventoryWritable()?C_ORANGE:C_GREEN);
+    label(serverMode()?(usesCard()?"Server + SD":"Spulenwerk"):(sdReady?"Lokal auf SD":"Nur im Speicher"),38,421);
   }
-  else button(84,344,230,62,"WIEGEN",C_MUTED);
+#endif
+#ifdef HOSYOND
+  terminal.show("AMS-Terminal",serverMode()?C_BLUE:C_PRESSED);
+#else
+  terminal.show(serverMode()?"AMS-Terminal":"Spulenwerk",C_BLUE);
+#endif
   screen.setTextSize(1);
   screen.setTextColor(C_MUTED);
   screen.setCursor(10,458);
@@ -240,10 +370,25 @@ void draw()  {
 // Aktualisiert nur die dynamischen Zahlenfelder. So bleibt die Gewichtsanzeige
 // flüssig, ohne dass das komplette LCD bei jedem HX711-Messwert flackert.
 void drawLiveWeight() {
-  if(spoolMenu || touchCalStep<4)return;
+  if(Ams::active())return;
+  if(pairingOpen || spoolMenu || touchCalStep<4)return;
+  if(drawnWritable!=inventoryWritable() || drawnSample!=hxHasSample){
+    draw();
+    return;
+  }
+#ifdef HOSYOND
+  static bool online=false;
+  if(online!=scaleServerOnline()){
+    online=scaleServerOnline();
+    screen.fillRect(174,5,26,29,C_HEADER);
+    linkIcon();
+    updateRows(0,36);
+  }
+#endif
   static time_t lastMinute=-1;
   const time_t minute=time(nullptr)/60;
-  if(minute!=lastMinute) {
+  const bool clockChanged=minute!=lastMinute;
+  if(clockChanged) {
     lastMinute=minute;
     screen.fillRect(210,14,78,10,C_HEADER);
     screen.setTextColor(C_TEXT);
@@ -281,9 +426,13 @@ void drawLiveWeight() {
     if(hxHasSample)screen.print(formatWeightLcd(netWeight-r->weight)+" g");
     else screen.print(formatWeightLcd(0)+" g");
   }
+#ifdef HOSYOND
+  flushReadings(clockChanged,r!=nullptr);
+#endif
 }
 
 // Direkter XPT2046-Zugriff: vermeidet, dass eine Bibliothek den LCD-SPI-Bus erneut umbelegt.
+#ifndef HOSYOND
 uint16_t xptRead(uint8_t command)  {
   SPI.beginTransaction(SPISettings(2500000,MSBFIRST,SPI_MODE0));
   digitalWrite(PIN_TOUCH_CS,LOW);
@@ -293,7 +442,11 @@ uint16_t xptRead(uint8_t command)  {
   SPI.endTransaction();
   return value>>3;
 }
+#endif
 void mapTouch(uint16_t rawX,uint16_t rawY,int &x,int &y)  {
+#ifdef HOSYOND
+  if(!touchCal.valid){x=rawX;y=rawY;return;}
+#endif
   if(touchCal.valid) {
     x=constrain((int)(touchCal.ax*rawX+touchCal.bx*rawY+touchCal.cx),0,319);
     y=constrain((int)(touchCal.ay*rawX+touchCal.by*rawY+touchCal.cy),0,479);
@@ -333,6 +486,32 @@ void finishTouchCalibration()  {
 }
 std::atomic<unsigned> displayMinutes{5};
 bool wakeDisplay=false;
+#ifdef HOSYOND
+namespace {
+// Positive steps advance in display order. Lock the dominant axis once.
+enum Axis { Undecided=0, Vertical=1, Horizontal=2 };
+struct Gesture {
+  int sx=0,sy=0,dx=0,dy=0;
+  bool moved=false;
+  Axis axis=Undecided;
+  constexpr void update(int x,int y){
+    dx=x-sx;dy=y-sy;
+    if(dx*dx+dy*dy>16*16)moved=true;
+    if(moved && axis==Undecided){
+      int ax=dx<0?-dx:dx,ay=dy<0?-dy:dy;
+      if(ax*4>ay*5)axis=Horizontal;
+      else if(ay*4>ax*5)axis=Vertical;
+    }
+  }
+  constexpr int direction()const{
+    int distance=axis==Horizontal?dx:dy;
+    if(distance*distance<48*48)return 0;
+    return distance<0?axis:-int(axis);
+  }
+};
+}
+#endif
+
 void handleTouch()  {
   static uint32_t lastInput=millis();
   static bool asleep=false;
@@ -342,14 +521,26 @@ void handleTouch()  {
   static unsigned long lastIdle=0;
   // Bei diesem Board bleibt T_IRQ bei einigen Touch-Modulen dauerhaft HIGH.
   // Deshalb entscheidet der tatsächlich gelesene XPT2046-Wert, nicht die IRQ-Leitung.
+#ifdef HOSYOND
+  static uint32_t poll=0;
+  if(millis()-poll<9)return;
+  poll=millis();
+  uint16_t rawX=0,rawY=0;
+  const TouchContact contact=readContact(rawX,rawY);
+  bool pressed=contact==TouchContact::Down;
+  recordTouchPoll();
+#else
   uint16_t rawX=xptRead(0xD0),rawY=xptRead(0x90);
   bool pressed=(rawX>100 && rawY>100);
+#endif
   if(pressed || wakeDisplay || minutes!=oldMinutes || touchCalStep<4) {
     wakeDisplay=false;
     lastInput=millis();
     oldMinutes=minutes;
     if(asleep) {
+#ifndef HOSYOND
       screen.writecommand(TFT_DISPON);
+#endif
       digitalWrite(PIN_TFT_BL,HIGH);
       asleep=false;
       wasPressed=pressed;
@@ -357,9 +548,72 @@ void handleTouch()  {
     }
   } else if(!asleep && minutes && millis()-lastInput>=minutes*60000UL) {
     digitalWrite(PIN_TFT_BL,LOW);
+#ifndef HOSYOND
     screen.writecommand(TFT_DISPOFF);
+#endif
     asleep=true;
   }
+#ifdef HOSYOND
+  static Gesture finger;
+  static bool following=false,inTerminal=false;
+  static uint16_t startX,startY;
+  static TouchModeGate modeGate;
+  const uint32_t touchNow=millis();
+  const bool modeChanged=modeGate.observe(Ams::active(),touchNow);
+  if(modeChanged || contact==TouchContact::Cancelled){
+    if(inTerminal && following)Ams::cancelGesture();
+    following=wasPressed=false;
+    if(modeChanged)debugPrintf("[TOUCH] Moduswechsel: %s, neuer Kontakt erforderlich\n",Ams::active()?"AMS":"Waage");
+  }
+  // Release first, then make a new touch. A ghost contact on the old button
+  // cannot act on the return button at the same display coordinates.
+  const bool allowed=modeGate.allows(contact,touchNow);
+  if(contact==TouchContact::Cancelled || !allowed){
+    following=wasPressed=false;
+    return;
+  }
+  if(contact==TouchContact::Pending)return;
+  if(touchCalStep>=4){
+    if(pressed){
+      int px,py;
+      mapTouch(rawX,rawY,px,py);
+      if(!wasPressed){
+        startX=rawX;startY=rawY;
+        finger=Gesture{px,py};
+        following=wasPressed=true;
+        inTerminal=Ams::active();
+        if(inTerminal)Ams::beginGesture(px,py);
+      }else if(following){
+        finger.update(px,py);
+        if(inTerminal && finger.moved)Ams::drag(finger.axis,finger.dx,finger.dy);
+      }
+      return;
+    }
+    if(following){
+      following=wasPressed=false;
+      int dir=finger.direction();
+      if(inTerminal!=Ams::active()){
+        if(inTerminal)Ams::cancelGesture();
+        return;
+      }
+      if(inTerminal){
+        Ams::release(dir,finger.moved,finger.sx,finger.sy);
+        return;
+      }
+      if(finger.moved){
+        if(spoolMenu){
+          if(dir==1 && spoolOffset+6<spoolTypes.size())spoolOffset+=6;
+          else if(dir==-1 && spoolOffset)spoolOffset-=6;
+          else return;
+          draw();
+        }else if(!pairingOpen && dir==2 && serverMode())Ams::enter();
+        return;
+      }
+      rawX=startX;rawY=startY;
+      pressed=true;
+    }
+  }
+#endif
   if(!pressed)  {
     wasPressed=false;
     if(millis()-lastIdle>3000) {
@@ -369,7 +623,12 @@ void handleTouch()  {
     return;
   }
   if(wasPressed)return;
+#ifdef HOSYOND
+  wasPressed=touchCalStep<4;
+#else
   wasPressed=true;
+#endif
+  sound(Cue::Tap);
   if(touchCalStep<4)  {
     touchCalRaw[touchCalStep][0]=rawX;
     touchCalRaw[touchCalStep][1]=rawY;
@@ -381,18 +640,24 @@ void handleTouch()  {
   }
   int x,y;
   mapTouch(rawX,rawY,x,y);
-  if(!inventoryWritable() && (spoolMenu || x>=80))return;
-  debugPrintf("[TOUCH] Berührung: raw x=%u y=%u -> display x=%d y=%d\n",rawX,rawY,x,y);
-  if(spoolMenu) {
-    if(y>=350 && y<394) {
-      if(x>=20 && x<115 && spoolOffset)spoolOffset-=6;
-      else if(x>=205 && x<300 && spoolOffset+6<spoolTypes.size())spoolOffset+=6;
-      draw();return;
+  if(Ams::active()){Ams::touch(x,y);return;}
+  if(pairingOpen){
+    if(restartAt)return;
+    if(spoolTile.hit(x,y)){pairingOpen=false;draw();}
+    else if(!serverMode() && modeTile.hit(x,y)){
+      pairNotice=startScalePairing();
+      if(!pairNotice.length())pairNotice="Neustart ...";
+      draw();
     }
-    if(y>=410){spoolMenu=false;draw();return;}
-    if(y<90 || y>=345 || (y-90)%85>=62 || x<20 || x>=300 || (x>=150 && x<170))return;
-    int column=x>=160, row=(y-90)/85;
-    size_t index=spoolOffset+row*2+column;
+    return;
+  }
+  if(spoolMenu){
+    if(spoolTile.hit(x,y)){spoolMenu=false;draw();return;}
+    if(zeroTile.hit(x,y) && spoolOffset){spoolOffset-=6;draw();return;}
+    if(weighTile.hit(x,y) && spoolOffset+6<spoolTypes.size()){spoolOffset+=6;draw();return;}
+    if(!inventoryWritable() || y<76 || y>=314 || (y-76)%82>=74 ||
+       x<10 || x>=310 || (x>=156 && x<164))return;
+    size_t index=spoolOffset+((y-76)/82)*2+(x>=164);
     if(index<spoolTypes.size() && findRoll(activeId)) {
       findRoll(activeId)->spoolWeight=spoolTypes[index].weight;
       findRoll(activeId)->spoolType=spoolTypes[index].name;
@@ -400,64 +665,58 @@ void handleTouch()  {
     }
     spoolMenu=false;draw();return;
   }
-  if(tagIdReliable && inventoryWritable() && !findRoll(activeId) && activeId.length() && y>=140 && y<=205 && x>=235) {
-    uint8_t pick=constrain((x-240)/75,0,2);
-    if(!entryStep) {
-      const char* m[]= {
-        "PLA","PETG","ABS"
-      };
-      selectedMaterial=m[pick];
-      entryStep=1;
-    }
-    else {
-      const char* h[]= {
-        "eSUN","Prusament","Andere"
-      };
-      rolls.push_back( {
-        activeId,selectedMaterial,h[pick],"#3b82f6",liveWeight,liveWeight
-      });
-      saveDb();
-      entryStep=0;
-    }
+#ifdef HOSYOND
+  if(x>=164 && x<209 && y<43){
+    pairingOpen=true;
+    pairNotice="";
     draw();
     return;
   }
-  if(y<340) {
-    debugPrintln("[TOUCH] Kein Aktionsbutton");
-    return;
-  }
-  Roll*r=findRoll(activeId);
-  if(x<80) {
-    debugPrintln("[TOUCH] Button: Tara");
-    buttonPressed(6,344,74,62,"TARA");
-    if(ENABLE_HX711) {
-      tareRequested.store(true);
-      debugPrintln("[HX711] Tara vorgemerkt für den nächsten sicheren Messwert");
-    }
-    draw();
-    return;
-  }
-  if(!r && x>=80) {
-    debugPrintln("[TOUCH] Wiegen gesperrt: keine aktive Rolle");
-    return;
-  }
-  if(x>=80 && x<240) {
-    debugPrintln("[TOUCH] Button: Wiegen");
-    buttonPressed(84,344,r?152:230,62,"WIEGEN");
-    if(r) {
-      r->previous=r->weight;
-      r->weight=max(0.0F,liveWeight-r->spoolWeight);
-      saveDb();
-      bool written=inventoryResult()!=507 && writeTag(*r);
-      debugPrintf("[NFC] Daten nach Wiegen schreiben: %s\n",written?"OK":"FEHLER");
+  if(!serverMode() && terminal.hit(x,y))return;
+#endif
+  if(terminal.hit(x,y)){
+    if(serverMode()){
+      debugPrintln("[TOUCH] AMS-Terminal");
+      Ams::enter();
+    }else{
+      debugPrintln("[TOUCH] Spulenwerk");
+      pairingOpen=true;
+      pairNotice="";
       draw();
     }
-    else debugPrintln("[TOUCH] Keine aktive Rolle zum Wiegen");
     return;
   }
-  if(r && x>=240) {
+  if(zeroTile.hit(x,y) && ENABLE_HX711){
+    debugPrintln("[TOUCH] Tara");
+    zeroTile.press("Tara");
+    tareRequested.store(true);
+    draw();
+    return;
+  }
+  Roll *r=findRoll(activeId);
+  if(!r || !inventoryWritable())return;
+  if(scaleAction.hit(x,y) && hxHasSample){
+#ifdef HOSYOND
+    if(ENABLE_PN532 && (tagWriteBusy() || !sensorWorkerRunning())){sound(Cue::Error);return;}
+#endif
+    debugPrintln("[TOUCH] Wiegen");
+    scaleAction.press("Wiegen");
+    r->previous=r->weight;
+    r->weight=max(0.0F,liveWeight-r->spoolWeight);
+    saveDb();
+#ifdef HOSYOND
+    if(inventoryResult()!=507 && ENABLE_PN532 && !requestTagWrite(*r))sound(Cue::Error);
+#else
+    bool written=inventoryResult()!=507 && writeTag(*r);
+    if(!written && ENABLE_PN532)sound(Cue::Error);
+    debugPrintf("[NFC] Daten nach Wiegen schreiben: %s\n",written?"OK":"FEHLER");
+#endif
+    draw();
+    return;
+  }
+  if(spoolChoice.hit(x,y)) {
     debugPrintln("[TOUCH] Button: Spulengewicht");
-    buttonPressed(240,344,74,62,"SPULE");
+    spoolChoice.press("Spulenart");
     spoolOffset=0;
     spoolMenu=true;
     draw();

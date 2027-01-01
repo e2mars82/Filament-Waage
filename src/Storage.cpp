@@ -1,4 +1,9 @@
 #include "App.h"
+#ifdef HOSYOND
+static auto &cardFS=SD_MMC;
+#else
+static auto &cardFS=SD;
+#endif
 
 String esc(const String &s)  {
   String r=s;
@@ -8,7 +13,7 @@ String esc(const String &s)  {
 }
 void loadCustomValues(const char *key,std::vector<String> &values) {
   values.clear();
-  String packed=preferences.getString(key,"");
+  String packed=preferences.isKey(key)?preferences.getString(key,""):String("");
   int start=0;
   while(start<=packed.length()) {
     int end=packed.indexOf('\n',start);
@@ -46,7 +51,7 @@ void saveSpoolTypes() {
   String text;serializeJson(doc,text);preferences.putString("spoolTypes",text);
 }
 void loadSpoolTypes() {
-  spoolTypes.clear();String text=preferences.getString("spoolTypes","");JsonDocument doc;
+  spoolTypes.clear();String text=preferences.isKey("spoolTypes")?preferences.getString("spoolTypes",""):String("");JsonDocument doc;
   if(text.length() && !deserializeJson(doc,text)) for(JsonObject item:doc.as<JsonArray>())spoolTypes.push_back({item["name"]|"Spule",item["weight"]|0.0F});
   if(spoolTypes.empty()) { spoolTypes={{"Standard",0},{"Karton",150},{"Kunststoff",250}};saveSpoolTypes(); }
 }
@@ -93,13 +98,13 @@ bool mirrorRolls() {
     o["spoolType"]=r.spoolType;
   }
   if(d.overflowed())return false;
-  File f=SD.open("/filament.new",FILE_WRITE);
+  File f=cardFS.open("/filament.new",FILE_WRITE);
   bool ok=f && serializeJson(d,f)==measureJson(d);
   f.close();
   if(!ok)return false;
-  if(SD.exists("/filament.bak") && !SD.remove("/filament.bak"))return false;
-  if(SD.exists(DB_FILE) && !SD.rename(DB_FILE,"/filament.bak"))return false;
-  return SD.rename("/filament.new",DB_FILE);
+  if(cardFS.exists("/filament.bak") && !cardFS.remove("/filament.bak"))return false;
+  if(cardFS.exists(DB_FILE) && !cardFS.rename(DB_FILE,"/filament.bak"))return false;
+  return cardFS.rename("/filament.new",DB_FILE);
 }
 void saveDb() {
   if(serverMode())inventoryChanged();
@@ -108,10 +113,10 @@ void saveDb() {
 bool localReadFailed=false;
 void loadDb()  {
   if (!sdReady) return;
-  if(!SD.exists(DB_FILE) && SD.exists("/filament.bak"))SD.rename("/filament.bak",DB_FILE);
-  File f=SD.open(DB_FILE);
+  if(!cardFS.exists(DB_FILE) && cardFS.exists("/filament.bak"))cardFS.rename("/filament.bak",DB_FILE);
+  File f=cardFS.open(DB_FILE);
   if (!f)  {
-    if(SD.exists(DB_FILE) || SD.exists("/filament.bak")) {localReadFailed=true;return;}
+    if(cardFS.exists(DB_FILE) || cardFS.exists("/filament.bak")) {localReadFailed=true;return;}
     debugPrintln("[DB] Neue Datenbank wird angelegt");
     saveDb();
     return;

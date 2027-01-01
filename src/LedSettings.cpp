@@ -4,7 +4,9 @@
 namespace {
 uint32_t idleColor=0x0000FF, readColor=0x00FF00, writeColor=0xFF0000;
 bool pwmReady=false;
+#ifndef HOSYOND
 constexpr int pins[] = {PIN_RGB_RED,PIN_RGB_GREEN,PIN_RGB_BLUE};
+#endif
 
 bool parseColor(const String &text, uint32_t &value) {
   if(text.length()!=7 || text[0]!='#')return false;
@@ -22,6 +24,9 @@ String colorText(uint32_t color) {
 void applyColor(uint32_t color) {
   if(!pwmReady)return;
   if(!rgbEnabled.load())color=0;
+#ifdef HOSYOND
+  rgbLedWrite(LED_PIN_RGB,(color>>18)&63,(color>>10)&63,(color>>2)&63);
+#else
   for(uint8_t channel=0;channel<3;++channel) {
     // Gemeinsame Anode: invertierte PWM, 255 bedeutet vollständig aus.
     const uint8_t duty=255-((color>>(16-8*channel))&0xFF);
@@ -31,10 +36,14 @@ void applyColor(uint32_t color) {
     ledcWrite(channel,duty);
 #endif
   }
+#endif
 }
 } // namespace
 
 void initStatusLed() {
+#ifdef HOSYOND
+  pwmReady=true;
+#else
   bool ready=true;
   for(uint8_t channel=0;channel<3;++channel) {
     pinMode(pins[channel],OUTPUT);
@@ -51,6 +60,7 @@ void initStatusLed() {
   }
   pwmReady=ready;
   if(!ready)debugPrintln("[LED] FEHLER: PWM-Initialisierung");
+#endif
   rgbOff();
 }
 
@@ -74,7 +84,7 @@ void loadLedSettings() {
   // Vorhandenen Ein/Aus-Wert aus Version 5.6 übernehmen.
   bool enabled=preferences.getBool("rgbled",true);
   JsonDocument doc;
-  const String saved=preferences.getString("ledcfg","");
+  const String saved=preferences.isKey("ledcfg")?preferences.getString("ledcfg",""):String("");
   if(saved.length() && !deserializeJson(doc,saved)) {
     uint32_t idle,read,write;
     if(doc["enabled"].is<bool>() && parseColor(doc["idle"]|"",idle) &&
