@@ -25,7 +25,7 @@ constexpr uint16_t PN532_SCAN_TIMEOUT_MS = 200;
 constexpr uint16_t PN532_FIELD_SETTLE_MS = 10;
 constexpr bool ENABLE_DEBUG = true;
 // Bei jeder veröffentlichten Firmwareänderung um 0.1 erhöhen.
-constexpr char FIRMWARE_VERSION[] = "8.0";
+constexpr char FIRMWARE_VERSION[] = "8.5";
 // Maximale Nennlast der verwendeten Wägezelle. Werte darüber werden nicht
 // angezeigt, damit fehlerhafte Messwerte keine falschen Rollenwerte erzeugen.
 constexpr float SCALE_MAX_WEIGHT_G = 5000.0F;
@@ -41,7 +41,7 @@ static_assert(HX711_AVERAGE_SAMPLES > 0, "Mindestens eine Gewichtsmessung erford
 // Querformat für das gedrehte LCD: 90 Grad ergibt 480×320 Pixel.
 constexpr int DISPLAY_ROTATION_DEGREES = 0;
 static_assert(DISPLAY_ROTATION_DEGREES == 0 || DISPLAY_ROTATION_DEGREES == 90 || DISPLAY_ROTATION_DEGREES == 180 || DISPLAY_ROTATION_DEGREES == 270, "DISPLAY_ROTATION_DEGREES muss 0, 90, 180 oder 270 sein");
-constexpr uint8_t DISPLAY_ROTATION = DISPLAY_ROTATION_DEGREES / 90;
+constexpr uint8_t DISPLAY_ROTATION = DISPLAY_ROTATION_DEGREES / 90; // WebUI/NVS kann diesen Standard ueberschreiben.
 
 // --- Netzwerk ---
 // Die Zugangsdaten werden bei der ersten Einrichtung im WLAN-Manager abgefragt

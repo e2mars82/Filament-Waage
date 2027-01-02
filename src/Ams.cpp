@@ -1,5 +1,6 @@
 #include "App.h"
 #include "AmsGrid.h"
+#include "TouchGesture.h"
 #include "ResponseBody.h"
 #include <WiFiClientSecure.h>
 
@@ -25,6 +26,8 @@ JsonVariant device(){return stock["printers"][printer];}
 String address(Bay b){
   return b.external()?"ext"+String(b.tray):String(b.unit)+":"+String(b.tray);
 }
+String key(Bay b){return address(b);}
+int64_t assigned(Bay b){return device()["mapping"]["slots"][key(b)].as<int64_t>();}
 String title(Bay b){
   if(b.external())return "Extern "+String(b.tray+1);
   if(b.unit>=128)return "AMS HT "+String(b.unit-127);
@@ -109,8 +112,8 @@ int exchange(bool write,String payload,JsonDocument &out){
     }else{
       for(auto k:{"id","name","printing","offline","keys","map_version","mapping","colors","can_clear"})
         filter["printers"][0][k]=true;
-#ifdef HOSYOND
       filter["printers"][0]["amounts"]=true;
+#ifdef HOSYOND
       filter["printers"][0]["details"]=true;
 #endif
     }
@@ -198,7 +201,7 @@ bool background(){
   String jobSlot;
   {
     InventoryLock lock;
-    if(queued==Job::None)return false;
+    if(restartAt||queued==Job::None)return false;
     job=queued;
     queued=Job::None;
     token=generation;
@@ -275,11 +278,12 @@ bool background(){
   return true;
 }
 bool active(){return view!=View::Scale;}
-void enter(){
+bool restartBusy(){return writing||queued!=Job::None||view==View::Busy;}
+void enter(bool firstPrinter){
   if(restartAt || !serverMode())return;
   printerId=0;
 #ifdef HOSYOND
-  if(preferences.isKey("amsPrinter"))printerId=preferences.getLong64("amsPrinter");
+  if(!firstPrinter && preferences.isKey("amsPrinter"))printerId=preferences.getLong64("amsPrinter");
   tracking=waitRemoval=useScan=false;
 #endif
   page=0;
@@ -294,6 +298,15 @@ void enter(){
 #else
 namespace {
 constexpr uint16_t bg=0x08E4, card=0x19EB, mint=0x56D7;
+bool classicTracking=false,classicArmed=false;
+View classicStarted=View::Scale;
+void leaveClassic(){
+  ++generation;
+  queued=Job::None;
+  view=View::Scale;
+  stock.clear();
+  draw();
+}
 void line(String s,int y,int x=160,int width=300,int font=2,uint16_t ink=C_TEXT){
   while(s.length() && screen.textWidth(s,font)>width)s.remove(s.length()-1);
   screen.setTextColor(ink);
@@ -304,33 +317,52 @@ void btn(int x,int y,int w,String s,uint16_t c=card){
   screen.fillRoundRect(x,y,w,height,10,c);
   line(s,y+height/2,x+w/2,w-6,2,c==mint?bg:C_TEXT);
 }
-void nav(int y,String s,bool arrows){
-  if(arrows){btn(8,y,44,"<");btn(268,y,44,">");}
-  line(s,y+20,160,arrows?208:300,2,mint);
+// Darstellung und Trefferbereich verwenden dieselben Grenzen.
+constexpr int navWidth=68,navHeight=60,navLeft=8,navRight=320-navLeft-navWidth;
+constexpr int printerTop=6,amsTop=72;
+int navStep(int x,int y,int top){
+  if(y<top || y>=top+navHeight)return 0;
+  if(x>=navLeft && x<navLeft+navWidth)return -1;
+  if(x>=navRight && x<navRight+navWidth)return 1;
+  return 0;
 }
+void nav(int top,const String &kind,const String &name,bool arrows){
+  if(arrows){
+    for(int dir:{-1,1}){
+      int left=dir<0?navLeft:navRight;
+      int cx=left+navWidth/2,cy=top+navHeight/2;
+      screen.fillRoundRect(left,top,navWidth,navHeight,12,card);
+      screen.fillTriangle(cx+dir*9,cy,cx-dir*7,cy-13,cx-dir*7,cy+13,mint);
+    }
+  }
+  int width=arrows?navRight-navLeft-navWidth-8:300;
+  line(kind,top+13,160,width,2,mint);
+  line(name,top+39,160,width,screen.textWidth(name,4)<=width?4:2);
+}
+constexpr uint16_t white=C_TEXT,gray=C_MUTED,amber=C_ORANGE;
+void label(String text,int y,int font,uint16_t ink,int x,int width){
+  // Lange IDs und Gewichte kleiner setzen, damit die Einheit sichtbar bleibt.
+  if(screen.textWidth(text,font)>width)font=2;
+  if(screen.textWidth(text,font)>width)font=1;
+  line(text,y,x,width,font,ink);
+}
+#include "AmsCards.inc"
+
 void overview(){
   auto d=device();
-  nav(51,d["name"]|"Drucker",stock["printers"].size()>1);
+  nav(printerTop,"Drucker",d["name"]|"Drucker",stock["printers"].size()>1);
   if(!grid.count){line("Keine Faecher eingerichtet",220);return;}
   auto row=grid.rows[page];
-  nav(94,row.ht()?String("AMS HT"):row.base==externalUnit?String("Extern"):
+  nav(amsTop,"Filamentzufuhr",row.ht()?String("AMS HT"):row.base==externalUnit?String("Extern"):
       "AMS "+String(row.base+1),grid.count>1);
   for(int i=0;i<row.columns();i++){
     Bay b=grid.bay(page,i);
-    if(!b.valid())continue;
-    int x=8+i*row.pitch(),w=row.pitch()-4,c=x+w/2;
-    String key=address(b);
-    int64_t id=d["mapping"]["slots"][key].as<int64_t>();
-    screen.fillRoundRect(x,tileTop,w,tileHeight,10,card);
-    line(row.ht()?"HT "+String(b.unit-127):String(b.tray+1),172,c,w-4,4);
-    screen.fillCircle(c,244,26,C_MUTED);
-    screen.fillCircle(c,244,24,color565(d["colors"][key]|"#192F58"));
-    screen.fillCircle(c,244,9,card);
-    line(id?"#"+String(id):String("Frei"),316,c,w-4);
+    if(row.ht() && !b.valid())continue;
+    tile(8+i*row.pitch(),b,row.pitch()-4,false);
   }
   line(d["printing"].as<int>()?"Druck aktiv - gesperrt":d["offline"].as<bool>()?
-    "Drucker offline":"Fach antippen",390);
-  line(!nfcReady?"NFC nicht bereit":present()?"NFC-Tag erkannt":"Rolle auflegen",435,160,300,2,mint);
+    "Drucker offline":"Fach antippen",379);
+  line(!nfcReady?"NFC nicht bereit":present()?"NFC-Tag erkannt":"Rolle auflegen",466,160,300,2,mint);
 }
 }
 void paint(){
@@ -340,9 +372,16 @@ void paint(){
   screen.fillScreen(bg);
   screen.setTextDatum(MC_DATUM);
   screen.setTextSize(1);
-  if(!writing)btn(8,6,78,"Waage");
-  line("AMS-Terminal",26,160,138,2,mint);
-  if(view==View::Overview || view==View::Error || view==View::Result)btn(234,6,78,"Neu laden");
+  if(!writing)button(10,397,146,55,"Zur Waage",card);
+  screen.setTextDatum(MC_DATUM);
+  if(view!=View::Overview)line("AMS-Terminal",26,160,290,4,mint);
+  if(view==View::Overview || view==View::Error || view==View::Result){
+    screen.fillRoundRect(164,397,146,55,10,card);
+    screen.fillCircle(237,424,12,mint);
+    screen.fillCircle(237,424,9,card);
+    screen.fillTriangle(237,424,253,415,253,432,card);
+    screen.fillTriangle(240,420,250,410,250,421,mint);
+  }
   if(view==View::Overview)overview();
   else if(view==View::Slot || view==View::Confirm){
     line(device()["name"]|"Drucker",82);
@@ -362,48 +401,70 @@ void paint(){
       }else line("Zuordnung entfernen?",246);
       btn(12,344,296,clearing?"Freigeben":"Zuweisen",mint);
     }
-    btn(12,412,296,"Abbrechen");
+    button(164,397,146,55,"Abbrechen",card);
   }else{
     line(notice,210);
     if(view==View::Error && notice=="AMS-Freigabe pruefen"){
       line("Spulenwerk > Filamentwaagen",270);
       line("AMS aktivieren",298);
     }
-    if(view==View::Result)btn(12,390,296,"Zur Uebersicht",mint);
+
   }
   screen.setTextDatum(TL_DATUM);
   screen.setTextFont(1);
 }
 void tick(){
-  if(!active())return;
+  if(!active() || classicTracking)return;
   if(dirty || ((view==View::Slot || view==View::Overview) && present()!=hasTag))paint();
+}
+// The classic ESP32 has no PSRAM slide preview, but accepts the same completed
+// gestures, only from the original fully drawn screen and never during writes.
+void beginGesture(int x,int y){
+  (void)x;(void)y;
+  classicStarted=view;
+  classicArmed=!dirty&&!writing&&!restartAt;
+  classicTracking=true;
+}
+void cancelGesture(){classicTracking=classicArmed=false;}
+void drag(int axis,int dx,int dy){(void)axis;(void)dx;(void)dy;}
+void release(int direction,bool moved,int x,int y){
+  if(!classicTracking)return;
+  classicTracking=false;
+  if(!classicArmed||dirty||writing||restartAt||view!=classicStarted){classicArmed=false;return;}
+  classicArmed=false;
+  if(!moved){sound(Cue::Tap);touch(x,y);return;}
+  if(view!=View::Overview)return;
+  const auto action=TouchNavigation::overviewSwipe(direction,printer,stock["printers"].size());
+  using TouchNavigation::OverviewAction;
+  if(action==OverviewAction::Scale){leaveClassic();return;}
+  if(action==OverviewAction::PreviousPrinter||action==OverviewAction::NextPrinter){
+    printer+=action==OverviewAction::NextPrinter?1:-1;
+    page=0;buildGrid();printerId=device()["id"].as<int64_t>();dirty=true;
+  }else if(direction==TouchNavigation::Vertical||direction==-TouchNavigation::Vertical){
+    const int next=page+(direction>0?1:-1);
+    if(next>=0&&next<grid.count){page=next;dirty=true;}
+  }
 }
 void touch(int x,int y){
   if(writing || dirty || restartAt || x<8 || x>=312)return;
   auto at=[y](int top){return y>=top && y<top+(top>=280?48:40);};
-  if(at(6) && x<86){
-    ++generation;
-    queued=Job::None;
-    view=View::Scale;
-    stock.clear();
-    draw();
-    return;
-  }
-  if(at(6) && x>=234 && (view==View::Overview || view==View::Result || view==View::Error)){
+  const bool footer=y>=397 && y<452;
+  if(footer && x>=10 && x<156){leaveClassic();return;}
+  if(footer && x>=164 && x<310 && (view==View::Overview || view==View::Result || view==View::Error)){
     queue(Job::Overview);return;
   }
-  if(view==View::Result && at(390))queue(Job::Overview);
-  else if(view==View::Overview){
-    int step=x<52?-1:x>=268?1:0;
+  if(view==View::Overview){
+    int printerStep=navStep(x,y,printerTop);
+    int amsStep=navStep(x,y,amsTop);
     int count=stock["printers"].size();
-    if(step && at(51) && count>1){
-      printer=(printer+count+step)%count;
+    if(printerStep && count>1){
+      printer=(printer+count+printerStep)%count;
       page=0;
       buildGrid();
       printerId=device()["id"].as<int64_t>();
       dirty=true;
-    }else if(step && at(94) && grid.count>1){
-      page=(page+grid.count+step)%grid.count;
+    }else if(amsStep && grid.count>1){
+      page=(page+grid.count+amsStep)%grid.count;
       dirty=true;
     }else{
       Bay b=grid.hit(page,x,y);
@@ -419,8 +480,8 @@ void touch(int x,int y){
       show(View::Slot);
     }
   }else if(view==View::Slot || view==View::Confirm){
+    if(footer && x>=164 && x<310){show(View::Overview);return;}
     if(x<12 || x>=308)return;
-    if(at(412)){show(View::Overview);return;}
     if(view==View::Slot){
       if(at(282) && prior && device()["can_clear"].as<bool>()){
         clearing=true;

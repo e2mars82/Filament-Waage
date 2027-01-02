@@ -29,6 +29,8 @@ void setup()  {
   initStatusLed();
   preferences.begin("filament",false);
   displayMinutes=preferences.getUInt("lcdMinutes",5);
+  const uint16_t configuredRotation=preferences.getUShort("lcdRotation",DISPLAY_ROTATION_DEGREES);
+  displayOrientation=DisplayOrientation::valid(configuredRotation)?configuredRotation/90:DISPLAY_ROTATION;
   loadLedSettings();
   hxCalibration=preferences.isKey("hxcal")?preferences.getFloat("hxcal",HX711_CALIBRATION):HX711_CALIBRATION;
   requestedHxCalibration.store(hxCalibration);
@@ -50,7 +52,7 @@ void setup()  {
   startPanel();
 #else
   screen.init();
-  screen.setRotation(DISPLAY_ROTATION);
+  screen.applyRotation(displayOrientation);
 #endif
   // Nach Reset undefinierter Bildspeicher: unsichtbar vollständig löschen.
   debugPrintln("[LCD] Initialisierung abgeschlossen");
@@ -145,12 +147,18 @@ void setup()  {
   draw();
 #ifdef HOSYOND
   startSensorWorker();
+  // UI vor den Anwendungstasks, aber unterhalb der Systemdienste.
+  vTaskPrioritySet(nullptr,2);
 #endif
   debugPrintln("[LCD] Startprüfung beendet – Waagenansicht aktiv");
 }
 void loop()  {
   if(!timeIsValid() && WiFi.status()==WL_CONNECTED && millis()-lastNtpAttempt>15000) syncNtpAtStart(false);
-  if(restartAt&&millis()>=restartAt)ESP.restart();
+  const unsigned long deadline=restartAt.load();
+  if(deadline && int32_t(millis()-deadline)>=0){InventoryLock guard;
+    const unsigned long confirmed=restartAt.load();
+    if(confirmed && int32_t(millis()-confirmed)>=0)ESP.restart();
+  }
   if(wifiSetupMode)dns.processNextRequest();
   // Touch hat Vorrang vor Wiegen, NFC und LCD-Refresh. Dadurch reagieren die
   // Buttons sofort, auch wenn gerade eine Messung oder NFC-Suche ansteht.
@@ -164,9 +172,6 @@ void loop()  {
     consumeSensorScan(); // apply fresh selection before handling an input
 #endif
     handleTouch();
-#ifdef HOSYOND
-    servicePanel();
-#endif
 #ifdef HOSYOND
     if(!sensorWorkerRunning()){serviceSensors();consumeSensorScan();}
 #else
@@ -183,6 +188,7 @@ void loop()  {
       debugPrintf("[HX711] Gewicht: %.1f g | aktive ID: %s\n",liveWeight,activeId.length()?activeId.c_str():"--");
     }
 #ifdef HOSYOND
+    servicePanel();
     pendingPanel=panelPending();
 #endif
   }

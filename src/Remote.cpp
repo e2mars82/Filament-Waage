@@ -47,6 +47,7 @@ void commitRoll(Roll &r) {
 }
 }
 
+bool remoteRestartBusy(){return action.length()!=0;}
 void requestServerTime() {timeRequested=true;}
 
 void remoteSampleReady() {
@@ -216,7 +217,7 @@ void pollRemote(const String &host,const String &device,const String &key,const 
   const bool clockOk=updateTime(cmd["utcMs"].as<uint64_t>(),manual);
   InventoryLock guard;
   String id=cmd["id"]|"";
-  if(action.length() || !id.length() || id==commandId)return;
+  if(restartAt || action.length() || !id.length() || id==commandId)return;
   commandId=id;action=cmd["action"]|"";
   if(manual){finish(clockOk?"Systemzeit von Spulenwerk übernommen.":"Zeitübernahme fehlgeschlagen.");return;}
   base=cmd["revision"]|"";target=cmd["nfc"]|"";

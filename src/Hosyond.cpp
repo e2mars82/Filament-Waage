@@ -7,6 +7,16 @@ TFT_eSprite screen(&renderer);
 #include <driver/spi_master.h>
 spi_device_handle_t bus;
 static DMA_ATTR uint8_t block[320*2*12];
+// Map the existing portrait canvas to the physical panel, no full framebuffer copy.
+static void copyPhysicalStrip(int y){
+  const auto* frame=static_cast<const uint16_t*>(screen.getPointer());
+  if(displayOrientation==0){memcpy(block,frame+y*320,sizeof block);return;}
+  auto* dst=reinterpret_cast<uint16_t*>(block);
+  for(int row=0; row<12; ++row)for(int x=0; x<320; ++x){
+    auto pt=DisplayOrientation::fromPhysical(x,y+row,displayOrientation);
+    dst[row*320+x]=(pt.x>=0&&pt.y>=0&&pt.x<320&&pt.y<480)?frame[pt.y*320+pt.x]:0;
+  }
+}
 
 #ifdef PANEL35
 #include "PanelInit.h"
@@ -25,12 +35,12 @@ void send(uint8_t reg, size_t count, bool pixels=false) {
 
 // Update aligned strips without a second framebuffer. Each transfer fits block.
 void prepareStrip(int y) {
-  const auto frame=static_cast<const uint8_t*>(screen.getPointer());
+  // Existing logical canvas remains 320 x 480.
   uint8_t window[]={uint8_t(y>>8),uint8_t(y),uint8_t((y+11)>>8),uint8_t(y+11)};
   memcpy(block,window,4);
   send(0x2b,4);
   send(0x2c,0);
-  memcpy(block,frame+y*640,sizeof block);
+  copyPhysicalStrip(y);
 }
 
 static void strip(int y){
@@ -96,8 +106,8 @@ void lcdCommand(uint8_t command,const uint8_t *data,size_t length){
 static void strip(int y){
   const uint8_t rows[]={uint8_t(y>>8),uint8_t(y),uint8_t((y+11)>>8),uint8_t(y+11)};
   lcdCommand(0x2B,rows,sizeof rows);
-  auto frame=static_cast<uint8_t*>(screen.getPointer());
-  lcdCommand(0x2C,frame+y*640,12*640);
+  copyPhysicalStrip(y);
+  lcdCommand(0x2C,block,sizeof block);
 }
 void startPanel(){
   pinMode(PIN_TFT_CS,OUTPUT);
@@ -171,6 +181,8 @@ int cursor=0;
 // Dirty strips only. No second framebuffer or full-screen comparison.
 void startPanelUpdates(){interactive=true;}
 static uint32_t lastPoll=0,maxGap=0,framesDone=0,stripsDone=0,reportAt=0;
+static uint32_t actionAt=0,maxResponse=0;
+void recordTouchAction(){actionAt=micros();}
 void recordTouchPoll(){
   uint32_t now=micros();
   if(lastPoll)maxGap=max(maxGap,uint32_t(now-lastPoll));
@@ -178,25 +190,30 @@ void recordTouchPoll(){
 }
 bool panelPending(){return pending!=0;}
 bool panelRowsPending(int top,int bottom){
+  if(DisplayOrientation::landscape(displayOrientation))return pending!=0;
+  if(displayOrientation==2){int t=top;top=480-bottom;bottom=480-t;}
   top=max(0,top);bottom=min(480,bottom);
   for(int row=top/12;row<(bottom+11)/12;row++)
     if(pending&(1ULL<<row))return true;
   return false;
 }
 void updateRows(int top,int bottom){
+  if(displayOrientation==2){int t=top;top=480-bottom;bottom=480-t;}
+  if(DisplayOrientation::landscape(displayOrientation)){top=0;bottom=480;}
   top=max(0,top);bottom=min(480,bottom);
   if(top>=bottom)return;
   if(!interactive){for(int y=(top/12)*12;y<bottom;y+=12)strip(y);return;}
   for(int y=top/12;y<(bottom+11)/12;y++)pending|=1ULL<<y;
 }
 void servicePanel(){
+  if(!pending)actionAt=0;
   uint32_t now=millis();
   if(!reportAt)reportAt=now;
   uint32_t elapsed=now-reportAt;
   if(elapsed>=5000){
-    debugPrintf("[LCD] %.1f Updates/s, %.1f Vollbilder/s (Datenmenge), Touch-Abstand max. %.1f ms\n",
-                framesDone*1000.f/elapsed,stripsDone*25.f/elapsed,maxGap/1000.f);
-    maxGap=framesDone=stripsDone=0;
+    debugPrintf("[LCD] %.1f Updates/s, %.1f Vollbilder/s (Datenmenge), Touch-Abstand max. %.1f ms, Reaktion max. %.1f ms\n",
+                framesDone*1000.f/elapsed,stripsDone*25.f/elapsed,maxGap/1000.f,maxResponse/1000.f);
+    maxResponse=maxGap=framesDone=stripsDone=0;
     reportAt=now;
   }
   const uint32_t start=micros();
@@ -204,6 +221,11 @@ void servicePanel(){
     uint64_t bit=1ULL<<cursor;
     if(pending&bit){
       strip(cursor*12);
+      if(actionAt){
+        uint32_t response=micros()-actionAt;
+        maxResponse=max(maxResponse,response);
+        actionAt=0;
+      }
       ++stripsDone;
       pending&=~bit;
       if(!pending)++framesDone;

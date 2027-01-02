@@ -15,7 +15,7 @@ bool waitForRemoval=false;
 namespace {
 SemaphoreHandle_t mutex;
 bool remote=false, ready=false, repaint=false, blocked=false;
-bool versionConflict=false, restoreRequested=false;
+bool versionConflict=false, restoreRequested=false,syncInProgress=false;
 bool serverConfirmed=false, requestFailed=false;
 String conflictBackup;
 String host, device, key, revision, pending, message="Lokal";
@@ -212,11 +212,20 @@ void unlinkDevice() {
   message=ok?"Zugang gesperrt. SD-Karte prüfen.":"Spulenwerk hat das Entkoppeln nicht bestätigt.";
 }
 
+// Lifetime extends through the TLS request and application of its response.
+// A restart cannot race a GET that installs a new snapshot or a pending PUT.
+struct SyncRestartGuard {
+  bool active=false;
+  ~SyncRestartGuard(){if(active){InventoryLock guard;syncInProgress=false;}}
+};
 void synchronize() {
+  SyncRestartGuard sync;
   String outgoing,base;
   bool restoring=false;
   {
     InventoryLock guard;
+    if(restartAt||syncInProgress)return;
+    syncInProgress=true;sync.active=true;
     restoring=versionConflict && restoreRequested;
     if(blocked && !restoring)return;
     if(!restoring) {
@@ -434,8 +443,9 @@ int inventoryResult() { return blocked ? 507 : pending.length() ? 202 : 200; }
 bool scaleServerOnline(){
   return remote && WiFi.isConnected() && serverConfirmed && !requestFailed;
 }
+bool inventoryRestartBusy(){return syncInProgress||unlinking||restoreRequested||pending.length()||!newTags.empty();}
 bool inventoryWritable() {
-  return !blocked && !unlinking && (!remote || (ready && !pending.length() &&
+  return !restartAt && !blocked && !unlinking && (!remote || (ready && !pending.length() &&
     (withCard || (WiFi.isConnected() && serverConfirmed && !requestFailed))));
 }
 void inventoryChanged() { if(remote && inventoryWritable())queueSnapshot(); }

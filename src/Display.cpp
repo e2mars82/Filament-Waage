@@ -101,11 +101,7 @@ void button(int x,int y,int w,int h,const String &text,uint16_t color)  {
   screen.setTextSize(1);
   screen.setTextDatum(MC_DATUM);
   screen.setTextColor(color==C_GREEN?C_BG:color==C_PRESSED?C_MUTED:C_TEXT);
-#ifdef HOSYOND
   screen.drawString(text,x+w/2,y+h/2,screen.textWidth(text,4)<=w-12?4:2);
-#else
-  screen.drawString(text,x+w/2,y+h/2,2);
-#endif
   screen.setTextDatum(TL_DATUM);
   screen.setTextFont(1);
 }
@@ -144,7 +140,6 @@ struct Tile {
 };
 constexpr Tile zeroTile{10,334}, weighTile{164,334}, spoolTile{10,397}, modeTile{164,397};
 
-#ifdef HOSYOND
 constexpr Tile terminal{10,397}, scaleAction{164,334,146,118}, spoolChoice{181,200,121,49};
 
 void linkIcon(){
@@ -162,9 +157,6 @@ void linkIcon(){
     screen.fillRoundRect(180,18,14,2,1,color);
   }
 }
-#else
-constexpr Tile terminal=modeTile, scaleAction=weighTile, spoolChoice=spoolTile;
-#endif
 void spoolIcon(int x,int y,uint16_t color){
   screen.fillCircle(x,y,13,color);
   screen.drawCircle(x,y,13,C_MUTED);
@@ -180,7 +172,6 @@ void pairPage(){
   screen.drawString("Spulenwerk",160,44,4);
   screen.fillRoundRect(10,84,300,222,14,C_PANEL);
   screen.setTextColor(C_TEXT);
-#ifdef HOSYOND
   if(serverMode()){
     screen.drawString("Waage und AMS gekoppelt",160,136,2);
     screen.setTextColor(scaleServerOnline()?C_GREEN:C_ORANGE);
@@ -191,7 +182,6 @@ void pairPage(){
     spoolTile.show("Zur Waage",C_PANEL);
     return;
   }
-#endif
   screen.drawString("Waage und AMS verbinden",160,116,2);
   screen.drawString("1. Plattform leeren",160,160,2);
   screen.drawString("2. Koppeln und neu starten",160,194,2);
@@ -207,8 +197,13 @@ void pairPage(){
 }
 }
 
+static void renderScaleMonitor();
+
 void draw()  {
   if(Ams::active()){Ams::paint();return;}
+  #ifdef HOSYOND
+  if(Ams::scaleGestureActive())return;
+  #endif
   DisplayUpdate update;
   if(pairingOpen && touchCalStep>=4){pairPage();return;}
   if(spoolMenu) {
@@ -250,22 +245,23 @@ void draw()  {
     screen.printf("Punkt %d von 4",touchCalStep+1);
     return;
   }
+  renderScaleMonitor();
+}
+
+// Render the scale monitor without committing a mode change or LCD transfer.
+static void renderScaleMonitor(){
   screen.fillScreen(C_BG);
   screen.fillRect(0,0,320,36,C_HEADER);
   screen.setTextColor(C_TEXT);
   screen.setTextSize(2);
   spoolIcon(23,20,C_GREEN);
   screen.setCursor(48,13);
-#ifdef HOSYOND
   screen.setTextSize(1);
   screen.setTextColor(C_GREEN);
   screen.drawString("SPULENWERK",44,11,2);
   linkIcon();
   screen.setTextFont(1);
   screen.setTextColor(C_TEXT);
-#else
-  screen.print("Spulenwerk");
-#endif
   screen.setTextSize(1);
   screen.setCursor(210,14);
   screen.print(clockText());
@@ -302,13 +298,9 @@ void draw()  {
     screen.print(r->material.substring(0,13));
     screen.setCursor(22,229);
     screen.print(r->maker.substring(0,13));
-#ifdef HOSYOND
     screen.fillRoundRect(181,200,121,49,8,C_BG);
     screen.fillTriangle(285,222,295,222,290,228,C_GREEN);
     label(r->spoolType.length()?r->spoolType.substring(0,15):String("Spulenart"),190,211,C_GREEN);
-#else
-    label(r->spoolType.substring(0,17),190,213);
-#endif
     label(String(r->spoolWeight,0)+" g Offset",190,232);
     label("Verbrauch seit letzter Wiegung",22,258);
     screen.setTextColor(C_ORANGE);
@@ -345,19 +337,7 @@ void draw()  {
 #else
   scaleAction.show("Wiegen",writable && hxHasSample?C_GREEN:C_PRESSED);
 #endif
-#ifndef HOSYOND
-  if(r)spoolTile.show("Spulenart",writable?C_BLUE:C_PRESSED);
-  else {
-    screen.fillRoundRect(10,397,146,55,11,C_PANEL);
-    screen.fillCircle(26,424,4,serverMode()&&!inventoryWritable()?C_ORANGE:C_GREEN);
-    label(serverMode()?(usesCard()?"Server + SD":"Spulenwerk"):(sdReady?"Lokal auf SD":"Nur im Speicher"),38,421);
-  }
-#endif
-#ifdef HOSYOND
   terminal.show("AMS-Terminal",serverMode()?C_BLUE:C_PRESSED);
-#else
-  terminal.show(serverMode()?"AMS-Terminal":"Spulenwerk",C_BLUE);
-#endif
   screen.setTextSize(1);
   screen.setTextColor(C_MUTED);
   screen.setCursor(10,458);
@@ -367,24 +347,31 @@ void draw()  {
   screen.print(ip);
 }
 
+#ifdef HOSYOND
+void renderScalePreview(){renderScaleMonitor();}
+#endif
+
 // Aktualisiert nur die dynamischen Zahlenfelder. So bleibt die Gewichtsanzeige
 // flüssig, ohne dass das komplette LCD bei jedem HX711-Messwert flackert.
 void drawLiveWeight() {
   if(Ams::active())return;
+#ifdef HOSYOND
+  if(Ams::scaleGestureActive())return;
+#endif
   if(pairingOpen || spoolMenu || touchCalStep<4)return;
   if(drawnWritable!=inventoryWritable() || drawnSample!=hxHasSample){
     draw();
     return;
   }
-#ifdef HOSYOND
   static bool online=false;
   if(online!=scaleServerOnline()){
     online=scaleServerOnline();
     screen.fillRect(174,5,26,29,C_HEADER);
     linkIcon();
+#ifdef HOSYOND
     updateRows(0,36);
-  }
 #endif
+  }
   static time_t lastMinute=-1;
   const time_t minute=time(nullptr)/60;
   const bool clockChanged=minute!=lastMinute;
@@ -445,7 +432,8 @@ uint16_t xptRead(uint8_t command)  {
 #endif
 void mapTouch(uint16_t rawX,uint16_t rawY,int &x,int &y)  {
 #ifdef HOSYOND
-  if(!touchCal.valid){x=rawX;y=rawY;return;}
+  if(!touchCal.valid){x=rawX;y=rawY;}
+  else
 #endif
   if(touchCal.valid) {
     x=constrain((int)(touchCal.ax*rawX+touchCal.bx*rawY+touchCal.cx),0,319);
@@ -455,6 +443,8 @@ void mapTouch(uint16_t rawX,uint16_t rawY,int &x,int &y)  {
     x=constrain(map(rawX,TOUCH_MIN_X,TOUCH_MAX_X,0,320),0,319);
     y=constrain(map(rawY,TOUCH_MIN_Y,TOUCH_MAX_Y,0,480),0,479);
   }
+  auto logical=DisplayOrientation::fromPhysical(x,y,displayOrientation);
+  x=logical.x;y=logical.y;
 }
 bool solveTouchAxis(float t0,float t1,float t2,float &a,float &b,float &c)  {
   float x0=touchCalRaw[0][0],x1=touchCalRaw[1][0],x2=touchCalRaw[2][0],y0=touchCalRaw[0][1],y1=touchCalRaw[1][1],y2=touchCalRaw[2][1];
@@ -466,7 +456,10 @@ bool solveTouchAxis(float t0,float t1,float t2,float &a,float &b,float &c)  {
   return true;
 }
 void finishTouchCalibration()  {
-  if(!solveTouchAxis(TOUCH_CAL_X[0],TOUCH_CAL_X[1],TOUCH_CAL_X[2],touchCal.ax,touchCal.bx,touchCal.cx)||!solveTouchAxis(TOUCH_CAL_Y[0],TOUCH_CAL_Y[1],TOUCH_CAL_Y[2],touchCal.ay,touchCal.by,touchCal.cy)) {
+  auto a=DisplayOrientation::toPhysical(TOUCH_CAL_X[0],TOUCH_CAL_Y[0],displayOrientation);
+  auto b=DisplayOrientation::toPhysical(TOUCH_CAL_X[1],TOUCH_CAL_Y[1],displayOrientation);
+  auto c=DisplayOrientation::toPhysical(TOUCH_CAL_X[2],TOUCH_CAL_Y[2],displayOrientation);
+  if(!solveTouchAxis(a.x,b.x,c.x,touchCal.ax,touchCal.bx,touchCal.cx)||!solveTouchAxis(a.y,b.y,c.y,touchCal.ay,touchCal.by,touchCal.cy)) {
     debugPrintln("[TOUCH] Kalibrierung ungueltig – erneut starten");
     touchCalStep=255;
     draw();
@@ -486,33 +479,11 @@ void finishTouchCalibration()  {
 }
 std::atomic<unsigned> displayMinutes{5};
 bool wakeDisplay=false;
-#ifdef HOSYOND
-namespace {
-// Positive steps advance in display order. Lock the dominant axis once.
-enum Axis { Undecided=0, Vertical=1, Horizontal=2 };
-struct Gesture {
-  int sx=0,sy=0,dx=0,dy=0;
-  bool moved=false;
-  Axis axis=Undecided;
-  constexpr void update(int x,int y){
-    dx=x-sx;dy=y-sy;
-    if(dx*dx+dy*dy>16*16)moved=true;
-    if(moved && axis==Undecided){
-      int ax=dx<0?-dx:dx,ay=dy<0?-dy:dy;
-      if(ax*4>ay*5)axis=Horizontal;
-      else if(ay*4>ax*5)axis=Vertical;
-    }
-  }
-  constexpr int direction()const{
-    int distance=axis==Horizontal?dx:dy;
-    if(distance*distance<48*48)return 0;
-    return distance<0?axis:-int(axis);
-  }
-};
-}
-#endif
-
+#include "TouchContact.h"
+#include "TouchGesture.h"
+using TouchNavigation::Gesture;
 void handleTouch()  {
+  if(restartAt)return; // Let the accepted restart complete without a new physical action.
   static uint32_t lastInput=millis();
   static bool asleep=false;
   static unsigned oldMinutes=5;
@@ -521,18 +492,25 @@ void handleTouch()  {
   static unsigned long lastIdle=0;
   // Bei diesem Board bleibt T_IRQ bei einigen Touch-Modulen dauerhaft HIGH.
   // Deshalb entscheidet der tatsächlich gelesene XPT2046-Wert, nicht die IRQ-Leitung.
-#ifdef HOSYOND
   static uint32_t poll=0;
   if(millis()-poll<9)return;
   poll=millis();
   uint16_t rawX=0,rawY=0;
+#ifdef HOSYOND
   const TouchContact contact=readContact(rawX,rawY);
-  bool pressed=contact==TouchContact::Down;
   recordTouchPoll();
 #else
-  uint16_t rawX=xptRead(0xD0),rawY=xptRead(0x90);
-  bool pressed=(rawX>100 && rawY>100);
+  // Resistive touch may briefly lose contact while sliding. Re-use the last
+  // valid coordinates through the same release debounce as the Hosyond panels.
+  static TouchFilter filter;
+  static uint16_t lastX=0,lastY=0;
+  rawX=xptRead(0xD0);rawY=xptRead(0x90);
+  const bool valid=rawX>100&&rawY>100&&rawX<4095&&rawY<4095;
+  if(valid){lastX=rawX;lastY=rawY;}
+  const TouchContact contact=filter.update(valid?TouchReading::Single:TouchReading::Idle,millis());
+  rawX=lastX;rawY=lastY;
 #endif
+  bool pressed=contact==TouchContact::Down;
   if(pressed || wakeDisplay || minutes!=oldMinutes || touchCalStep<4) {
     wakeDisplay=false;
     lastInput=millis();
@@ -553,15 +531,21 @@ void handleTouch()  {
 #endif
     asleep=true;
   }
-#ifdef HOSYOND
   static Gesture finger;
-  static bool following=false,inTerminal=false;
+  static bool following=false,inTerminal=false,startSpool=false,startPair=false;
+#ifdef HOSYOND
+  static bool scaleSwipe=false;
+#endif
+  static uint8_t startOrientation=0;
   static uint16_t startX,startY;
   static TouchModeGate modeGate;
   const uint32_t touchNow=millis();
   const bool modeChanged=modeGate.observe(Ams::active(),touchNow);
   if(modeChanged || contact==TouchContact::Cancelled){
     if(inTerminal && following)Ams::cancelGesture();
+#ifdef HOSYOND
+    if(scaleSwipe){Ams::finishScaleGesture(false);scaleSwipe=false;}
+#endif
     following=wasPressed=false;
     if(modeChanged)debugPrintf("[TOUCH] Moduswechsel: %s, neuer Kontakt erforderlich\n",Ams::active()?"AMS":"Waage");
   }
@@ -573,47 +557,81 @@ void handleTouch()  {
     return;
   }
   if(contact==TouchContact::Pending)return;
+  if(following&&(touchCalStep<4||startOrientation!=displayOrientation||startSpool!=spoolMenu||startPair!=pairingOpen||restartAt)){
+    if(inTerminal)Ams::cancelGesture();
+#ifdef HOSYOND
+    if(scaleSwipe){Ams::finishScaleGesture(false);scaleSwipe=false;}
+#endif
+    following=false;wasPressed=pressed;
+    return;
+  }
   if(touchCalStep>=4){
     if(pressed){
       int px,py;
       mapTouch(rawX,rawY,px,py);
+      if(px<0||py<0){
+        if(inTerminal&&following)Ams::cancelGesture();
+#ifdef HOSYOND
+        if(scaleSwipe){Ams::finishScaleGesture(false);scaleSwipe=false;}
+#endif
+        following=false;wasPressed=true;return;
+      }
       if(!wasPressed){
         startX=rawX;startY=rawY;
+        startOrientation=displayOrientation;startSpool=spoolMenu;startPair=pairingOpen;
         finger=Gesture{px,py};
         following=wasPressed=true;
         inTerminal=Ams::active();
         if(inTerminal)Ams::beginGesture(px,py);
+#ifdef HOSYOND
+        scaleSwipe=!inTerminal&&TouchNavigation::enterAms(TouchNavigation::Horizontal,serverMode(),spoolMenu,pairingOpen,restartAt);
+        if(scaleSwipe)Ams::beginScaleGesture();
+#endif
       }else if(following){
         finger.update(px,py);
         if(inTerminal && finger.moved)Ams::drag(finger.axis,finger.dx,finger.dy);
+#ifdef HOSYOND
+        else if(scaleSwipe && finger.moved)Ams::drag(finger.axis,finger.dx,finger.dy);
+#endif
       }
       return;
     }
     if(following){
       following=wasPressed=false;
-      int dir=finger.direction();
+      const int dir=finger.direction();
       if(inTerminal!=Ams::active()){
         if(inTerminal)Ams::cancelGesture();
+#ifdef HOSYOND
+        if(scaleSwipe){Ams::finishScaleGesture(false);scaleSwipe=false;}
+#endif
         return;
       }
+#ifdef HOSYOND
+      recordTouchAction();
+#endif
       if(inTerminal){
         Ams::release(dir,finger.moved,finger.sx,finger.sy);
         return;
       }
+      #ifdef HOSYOND
+      if(scaleSwipe){
+        const bool commit=finger.moved&&TouchNavigation::enterAms(dir,serverMode(),spoolMenu,pairingOpen,restartAt);
+        Ams::finishScaleGesture(commit);scaleSwipe=false;
+      }
+      #endif
       if(finger.moved){
         if(spoolMenu){
           if(dir==1 && spoolOffset+6<spoolTypes.size())spoolOffset+=6;
           else if(dir==-1 && spoolOffset)spoolOffset-=6;
           else return;
           draw();
-        }else if(!pairingOpen && dir==2 && serverMode())Ams::enter();
+        }else if(TouchNavigation::enterAms(dir,serverMode(),spoolMenu,pairingOpen,restartAt))Ams::enter(true);
         return;
       }
       rawX=startX;rawY=startY;
       pressed=true;
     }
   }
-#endif
   if(!pressed)  {
     wasPressed=false;
     if(millis()-lastIdle>3000) {
@@ -623,11 +641,7 @@ void handleTouch()  {
     return;
   }
   if(wasPressed)return;
-#ifdef HOSYOND
   wasPressed=touchCalStep<4;
-#else
-  wasPressed=true;
-#endif
   sound(Cue::Tap);
   if(touchCalStep<4)  {
     touchCalRaw[touchCalStep][0]=rawX;
@@ -640,6 +654,7 @@ void handleTouch()  {
   }
   int x,y;
   mapTouch(rawX,rawY,x,y);
+  if(x<0||y<0)return;
   if(Ams::active()){Ams::touch(x,y);return;}
   if(pairingOpen){
     if(restartAt)return;
@@ -665,7 +680,6 @@ void handleTouch()  {
     }
     spoolMenu=false;draw();return;
   }
-#ifdef HOSYOND
   if(x>=164 && x<209 && y<43){
     pairingOpen=true;
     pairNotice="";
@@ -673,17 +687,9 @@ void handleTouch()  {
     return;
   }
   if(!serverMode() && terminal.hit(x,y))return;
-#endif
   if(terminal.hit(x,y)){
-    if(serverMode()){
-      debugPrintln("[TOUCH] AMS-Terminal");
-      Ams::enter();
-    }else{
-      debugPrintln("[TOUCH] Spulenwerk");
-      pairingOpen=true;
-      pairNotice="";
-      draw();
-    }
+    debugPrintln("[TOUCH] AMS-Terminal");
+    Ams::enter();
     return;
   }
   if(zeroTile.hit(x,y) && ENABLE_HX711){

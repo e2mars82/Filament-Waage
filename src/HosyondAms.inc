@@ -2,8 +2,6 @@
 namespace {
 constexpr uint16_t bg=0x08E4,card=0x19EB,mint=0x56D7,white=0xFFFF,gray=0xB658,amber=0xFD88;
 int total(){return stock["printers"].size();}
-String key(Bay b){return address(b);}
-int64_t assigned(Bay b){return device()["mapping"]["slots"][key(b)].as<int64_t>();}
 bool readOnlyBay(){return readOnly || device()["printing"].as<int>();}
 bool canRemove(){return !readOnlyBay() && assigned(selected) && device()["can_clear"].as<bool>();}
 String ascii(String s){
@@ -75,49 +73,7 @@ void printers(){
   if(first+4<total())button(250,412,58,">");
 }
 
-uint16_t spoolColor(Bay b,const char *color=nullptr){
-  const char *rgb=color?color:(device()["colors"][key(b)]|"");
-  if(strlen(rgb)!=7 || rgb[0]!='#')return amber;
-  uint32_t v=strtoul(rgb+1,nullptr,16);
-  return ((v>>8)&0xf800)|((v>>5)&0x07e0)|((v>>3)&0x1f);
-}
-
-String grams(JsonVariantConst mg){
-  if(mg.isNull())return "-";
-  double g=mg.as<double>()/1000.0;
-  if(g>0 && g<0.05)return "<0,1 g";
-  String value(g,g>=1000?0:1);
-  value.replace('.',',');
-  return value+" g";
-}
-
-void tile(int x,Bay b,int width){
-  const int y=tileTop,cx=x+width/2,cy=y+57;
-  if(!b.valid()){
-    screen.drawRoundRect(x,y,width,tileHeight,10,card);
-    label("-",y+110,2,gray,cx,66);
-    return;
-  }
-  int64_t id=assigned(b);
-  bool current=useScan && id && id==expected;
-  screen.fillRoundRect(x,y,width,tileHeight,10,card);
-  if(current)screen.drawRoundRect(x,y,width,tileHeight,10,mint);
-  label(b.external()?"EX"+String(b.tray+1):b.unit<128?"Fach "+String(b.tray+1):"HT "+String(b.unit-127),y+16,2,white,cx,66);
-  screen.fillCircle(cx,cy,26,bg);
-  screen.drawCircle(cx,cy,26,current?mint:gray);
-  screen.fillCircle(cx,cy,22,id?spoolColor(b):card);
-  screen.drawCircle(cx,cy,16,bg);
-  screen.fillCircle(cx,cy,8,bg);
-  screen.drawCircle(cx,cy,8,gray);
-  if(!id){label("frei",y+105,2,gray,cx,66);return;}
-  label("#"+String(id),y+104,4,current?mint:white,cx,68);
-  screen.drawFastHLine(x+9,y+122,width-18,bg);
-  JsonObject mass=device()["amounts"][key(b)].as<JsonObject>();
-  label("Verbrauch",y+139,2,gray,cx,70);
-  label(grams(mass["used"]),y+159,2,mint,cx,68);
-  label("Rest",y+186,2,gray,cx,66);
-  label(grams(mass["remaining"]),y+206,2,white,cx,68);
-}
+#include "AmsCards.inc"
 
 void refreshIcon(){
   screen.fillRoundRect(164,397,146,55,10,card);
@@ -138,7 +94,7 @@ void drawGroup(int index){
     for(int col=0;col<row.columns();++col){
       const Bay bay=grid.bay(index,col);
       if(row.ht() && !bay.valid())continue;
-      tile(8+col*row.pitch(),bay,row.pitch()-4);
+      tile(8+col*row.pitch(),bay,row.pitch()-4,useScan);
     }
   }
 }
@@ -275,7 +231,17 @@ void choose(Bay b,bool locked){
     else show(View::Error,"Tag fehlt oder gewechselt");
   }
 }
+View started;
+bool gestureArmed=false;
+constexpr size_t pixels=320*480;
+uint16_t *frames=nullptr;
+int neighbor=0,lastShift=0;
+// First printer snapshot is only a visual preview; no server data is reused.
+bool cachedAms=false,cachePreview=false;
 void leave(){
+  cachedAms=frames && view==View::Overview && printer==0 && !dirty;
+  if(cachedAms && !neighbor)memcpy(frames,screen.getPointer(),pixels*2);
+  dirty=false;neighbor=lastShift=0;
   debugPrintln("[AMS] Zur Waage (Touch)");
   ++generation;
   queued=Job::None;
@@ -335,11 +301,7 @@ bool navigate(int direction,bool preview){
   }
   return true;
 }
-View started;
-bool gestureArmed=false;
-constexpr size_t pixels=320*480;
-uint16_t *frames=nullptr;
-int neighbor=0,lastShift=0;
+
 }
 void paint(){
   if(tracking)return;
@@ -368,11 +330,25 @@ void beginGesture(int x,int y){
   // still being transferred. Confirm still requires all relevant content.
   gestureArmed=!dirty && !panelRowsPending(y-8,y+9) &&
       (view!=View::Confirm || (!panelRowsPending(105,390) && !panelRowsPending(412,466)));
-  tracking=true;
+  tracking=true;cachePreview=false;
   neighbor=lastShift=0;
+}
+bool scaleGestureActive(){return tracking && started==View::Scale && neighbor!=0;}
+void beginScaleGesture(){
+  started=View::Scale;tracking=true;gestureArmed=!panelPending()&&!restartAt;
+  neighbor=lastShift=0;cachePreview=false;
+}
+void finishScaleGesture(bool commit){
+  if(!tracking||started!=View::Scale)return;
+  const bool restore=neighbor!=0;
+  tracking=gestureArmed=false;neighbor=lastShift=0;
+  if(cachePreview && frames){memcpy(frames,frames+pixels,pixels*2);cachedAms=true;}
+  cachePreview=false;
+  if(restore&&!commit&&!active())draw();
 }
 void cancelGesture(){
   if(!tracking)return;
+  if(started==View::Scale){finishScaleGesture(false);return;}
   tracking=false;
   gestureArmed=false;
   if(neighbor)dirty=true; // redraw the original view, not a partial slide
@@ -380,7 +356,8 @@ void cancelGesture(){
 }
 void drag(int axis,int dx,int dy){
   if(!tracking || !gestureArmed || dirty || started!=view || !axis || writing)return;
-  if(view!=View::Overview && view!=View::Slot && view!=View::Info)return;
+  if(view==View::Scale && axis!=2)return;
+  if(view!=View::Scale && view!=View::Overview && view!=View::Slot && view!=View::Info)return;
   int shift=axis==2?dx:dy;
   // Zwischenschritte zusammenfassen, solange das LCD noch uebertraegt.
   if(abs(shift-lastShift)<4 || (neighbor && panelPending()))return;
@@ -389,9 +366,24 @@ void drag(int axis,int dx,int dy){
   if(!frames)return; // Navigation bleibt auch ohne Vorschaupuffer moeglich.
   auto next=frames+pixels;
   int dir=shift<0?axis:-axis;
-  if(!neighbor)memcpy(frames,dst,pixels*2);
+  if(!neighbor){
+    if(view==View::Scale && cachedAms){memcpy(next,frames,pixels*2);cachePreview=true;}
+    cachedAms=false;
+    memcpy(frames,dst,pixels*2);
+  }
   if(neighbor!=dir){
-    if(!navigate(dir,true)){
+    bool valid=false;
+    if(view==View::Scale){
+      valid=dir==2 && !restartAt && serverMode();
+      if(valid){
+        if(cachePreview)memcpy(dst,next,pixels*2);
+        else{screen.setTextSize(1);screen.setTextDatum(MC_DATUM);header("AMS-Terminal");label("Lade Spulenwerk ...",215,4,mint);screen.setTextDatum(TL_DATUM);screen.setTextFont(1);}
+      }
+    }else if(view==View::Overview && TouchNavigation::overviewSwipe(dir,printer,total())==TouchNavigation::OverviewAction::Scale){
+      // A render-only scale preview; no stock, NFC or mode state is changed.
+      renderScalePreview();valid=true;
+    }else valid=navigate(dir,true);
+    if(!valid){
       if(neighbor){memcpy(dst,frames,pixels*2);flushPanel();}
       neighbor=lastShift=0;
       return;
@@ -429,6 +421,10 @@ void release(int direction,bool moved,int x,int y){
     if(neighbor)dirty=true;
     neighbor=lastShift=0;
     return;
+  }
+  if(moved && view==View::Overview && TouchNavigation::overviewSwipe(direction,printer,total())==TouchNavigation::OverviewAction::Scale){
+    // The first printer has the scale to its left. Preserve its visual preview.
+    gestureArmed=false;leave();return;
   }
   if(moved){
     if(!direction || !navigate(direction,false))dirty=neighbor!=0;

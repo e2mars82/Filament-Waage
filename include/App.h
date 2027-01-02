@@ -24,6 +24,11 @@
 #include <HX711.h>
 #include <Adafruit_PN532.h>
 #include "Config.h"
+#include "DisplayRotation.h"
+#ifndef HOSYOND
+#include "ScaleDisplay.h"
+#endif
+extern uint8_t displayOrientation;
 #include "Inventory.h"
 #include "Ams.h"
 #include "SensorTiming.h"
@@ -62,6 +67,7 @@ extern std::vector<SpoolType> spoolTypes;
 extern HX711 scale;
 extern SPIClass sdSpi;
 extern Adafruit_PN532 nfc;
+bool scaleServerOnline();
 #ifdef HOSYOND
 extern TFT_eSprite screen;
 void flushPanel();
@@ -69,7 +75,6 @@ void startPanelUpdates();
 void servicePanel();
 bool panelPending();
 bool panelRowsPending(int top,int bottom);
-bool scaleServerOnline();
 void updateRows(int top,int bottom);
 void startSensorWorker();
 void consumeSensorScan();
@@ -79,8 +84,9 @@ const char *tagWriteStatus();
 bool sensorWorkerRunning();
 void remoteWriteFinished(bool ok);
 void recordTouchPoll();
+void recordTouchAction();
 #else
-extern TFT_eSPI screen;
+extern ScaleDisplay screen;
 inline void flushPanel(){}
 #endif
 struct DisplayUpdate { ~DisplayUpdate(){flushPanel();} };
@@ -132,7 +138,7 @@ extern bool hxReady;
 extern bool hxHasSample;
 extern bool ntpConfigured;
 extern unsigned long lastNtpAttempt;
-extern unsigned long restartAt;
+extern std::atomic<unsigned long> restartAt;
 extern uint16_t touchCalRaw[4][2];
 extern uint8_t touchCalStep;
 

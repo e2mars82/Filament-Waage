@@ -1,8 +1,44 @@
-# Filament-Rollenwaage für ESP32 · Firmware 8.0
+# Filament-Rollenwaage für ESP32 · Firmware 8.5
 
 Die Waage erkennt Filamentrollen per NFC und zeigt Gesamtgewicht, Materialgewicht und die Änderung seit der letzten Wiegung an. Sie arbeitet lokal mit einer microSD-Karte oder synchronisiert die Rollen mit **Spulenwerk** im eigenen Netzwerk. Touchscreen und WebUI bleiben auch ohne Server nutzbar.
 
+## WebUI-Einstellungen ab 8.5
+Alle Einstellungsfunktionen sind in die Bereiche **Anzeige**, **Waage**, **Verbindung**, **Filament** und **System** aufgeteilt. Die Tabs passen sich kleinen Bildschirmen an. Unter Anzeige befindet sich neben der Display-Ausrichtung der Neustart der Waage (kein Werksreset). Die Einstellungen bleiben im internen Flash erhalten; die aktive Ausrichtung wird nach dem Neustart übernommen.
+
+Bei Hosyond-Displays folgen die Übergänge zwischen Waage und AMS beim Wischen dem vorhandenen horizontalen Seitenwechsel. Beim ersten Öffnen wird eine Ladeansicht eingeblendet, bis die aktuellen Spulenwerk-Daten bereit sind. Auf dem klassischen ESP32 bleibt der direkte Übergang ohne zusätzlichen Bildspeicher bestehen.
+
+## Fehlerkorrektur 8.4
+Die Web-API unterscheidet die Anzeigezeit und Display-Ausrichtung jetzt exakt. In 8.3 konnte die Anzeigezeit-Route die Rotationsanfrage abfangen. Der Winkel wird im internen NVS-Flash geschrieben, direkt zurueckgelesen und bestaetigt. Eine SD-Karte ist fuer Systemdaten nicht erforderlich. Bei einem echten Flashfehler zeigt die WebUI den NVS-Fehlercode an. Ein Neustart uebernimmt den Winkel. Bestehende WLAN- und Kalibrierungsdaten werden nicht zurueckgesetzt.
+
+## AMS-Wischgesten ab 8.4
+
+Auf dem Waagenmonitor von rechts nach links wischen, um das AMS-Terminal beim ersten Drucker zu öffnen. Im ersten AMS-Drucker von links nach rechts wischen, um zur Waage zurückzukehren. Die weiteren Drucker bleiben horizontal erreichbar. Bestehende Schaltflächen bleiben aktiv. Nur bei verbundenem Spulenwerk, nicht in Dialogen oder beim Schreiben. Gilt für alle drei Display-Profile.
+
+## Display-Ausrichtung ab 8.3
+
+In der WebUI unter **Einstellungen → Display-Ausrichtung** 0°, 90°, 180° oder 270° auswählen und speichern. Die Einstellung wird dauerhaft im ESP32 gespeichert und beim nächsten Neustart angewendet. Die Auswahl **Config-Vorgabe** löscht nur die gespeicherte Winkeleinstellung; `DISPLAY_ROTATION_DEGREES` in `include/Config.h` bestimmt dann den Standard (Werkseinstellung 0°).
+
+Die Touch-Kalibrierung bleibt auf die physischen Panelkoordinaten bezogen. Bei 90° und 270° wird die vorhandene Hochformat-Oberfläche proportional in die Querformatfläche eingepasst (seitliche schwarze Ränder); sämtliche Bedienelemente bleiben im sichtbaren Bereich. Kein zusätzlicher Vollbildspeicher beim ESP32 Dev. Keine Änderungen an der Verdrahtung.
+
+Nach OTA-Update als Erstes 0°, 90°, 180° sowie 270° auf dem echten Gerät überprüfen, inklusive Touch-Kalibrierung, Tara, Wiegen und AMS-Navigation. Ein Zurücksetzen nur der Display-Ausrichtung ist über die WebUI möglich. Das Update wurde nicht auf Hardware geflasht.
+
+## AMS-Fachkarten ab 8.2
+
+Der ESP32 Dev zeigt wie die Hosyond-Displays pro belegtem Fach die Rollenfarbe, die ID, den Verbrauch und das Restgewicht in Gramm aus Spulenwerk. Freie Fächer sind mit **frei** markiert. Fehlende Gewichtsangaben erscheinen als **--**. Der Kreispfeil aktualisiert die Werte.
+
+Die oberen Pfeile wechseln den Drucker, die unteren die Filamentzufuhr. Bei mehreren Auswahlmöglichkeiten sind die Pfeiltasten und ihre Touchbereiche jeweils 68 × 60 Pixel groß.
+
+## Bedienung ab 8.1
+
+Auch der ESP32 Dev hat rechts eine durchgehende Wiegetaste. Links liegen **Tara** und **AMS-Terminal**. Das Kettensymbol in der Statusleiste zeigt die Kopplung an und öffnet die Verbindungsseite. Die Spulenart lässt sich direkt in der Rollenkarte antippen.
+
+Im klassischen AMS-Terminal bleiben die Pfeiltasten erhalten. **Zur Waage** liegt unten links. Der Kreispfeil unten rechts lädt die Übersicht neu. Im Fachdialog steht dort **Abbrechen**. Während eines laufenden Schreibvorgangs ist der Wechsel gesperrt.
+
+Bei Hosyond hat die Bedienung Vorrang vor den Sensoraufgaben. Die serielle LCD-Diagnose gibt zusätzlich den maximalen Abstand zwischen dem Verarbeiten einer losgelassenen Geste und dem nächsten übertragenen Bildstreifen aus. Das ist keine Messung der gesamten Bedienlatenz.
+
 ## HX711 am 3,5-Zoll-Hosyond ab 8.0
+
+Praxisprüfung am 2. Januar 2027: Auf dem ES3C35P mit GPIO45/46 wurden der Gerätestart, die Gewichtsmessung und Tara erfolgreich bestätigt. Der Strapping-Hinweis gilt weiterhin für andere Hardwarekonfigurationen.
 
 - ES3C35P am Erweiterungsstecker P3: DOUT/DT = GPIO45, SCK/CLK = GPIO46. Beide Signale mit 3,3-V-Logikpegeln betreiben; gemeinsame Masse verwenden.
 - ES3C40P (14/21) und ESP32 Dev (39/21) bleiben unveraendert. UART0 des 3,5-Zoll-Displays ist nicht mehr mit HX711 belegt.
@@ -47,7 +83,7 @@ Die Bildausgabe erfolgt in kurzen Abschnitten mit Touch-Abfragen dazwischen. Die
 
 Auf Hosyond ein Fach antippen und die Rolle auflegen oder zuerst den Tag auflegen und **Zum AMS** antippen. Die Waage liest den Tag automatisch. Bis zur Bestätigung aufliegen lassen. Nur **Zuweisen** oder **Loesen** im Bestätigungsdialog ändert die Belegung.
 
-**Seit 7.3** ist der Serverbetrieb ohne SD-Karte mit Spulenwerk ab 1.27.0. Das Hauptmenü des klassischen ESP32 verwendet vier Felder von je 146 × 55 Pixeln. Oben stehen **Tara** und **Wiegen**, unten **Spulenart** und **Spulenwerk**. Nach dem Koppeln ersetzt **AMS-Terminal** den Spulenwerk-Button. Ohne aktive Rolle erscheint anstelle der Spulenart ein Speicherhinweis.
+**Seit 7.3** ist der Serverbetrieb ohne SD-Karte mit Spulenwerk ab 1.27.0.
 
 ## Speicher und Umstieg
 
@@ -72,7 +108,7 @@ Auf Hosyond ein Fach antippen und die Rolle auflegen oder zuerst den Tag auflege
 
 Ab Spulenwerk 1.27.0 und Waagenfirmware 7.2 genügt ein gemeinsamer Zugang. Vor dem Serverupdate das Datenverzeichnis einschließlich bestand.sqlite und printer.key sichern. Das bisherige Datenvolume weiterverwenden. Der Geräteservice muss eingeschaltet sein (SCALES=1).
 
-1. Bei Bedarf die bisherige microSD-Karte vor dem Start einsetzen, die Plattform leeren und auf dem Waagendisplay **Spulenwerk → Koppeln** (Hosyond ab 7.5 **Kettensymbol → Koppeln**) wählen. Alternativ das Pairing in der WebUI der Waage starten.
+1. Bei Bedarf die bisherige microSD-Karte vor dem Start einsetzen, die Plattform leeren und auf dem Waagendisplay **Kettensymbol → Koppeln** wählen. Alternativ das Pairing in der WebUI der Waage starten.
 2. Im selben lokalen Netz in Spulenwerk **Geräte → Filamentwaagen → Pairing starten** wählen. Innerhalb von fünf Minuten den Fingerabdruck bei **Waage + AMS** mit dem Display vergleichen. Nur bei Übereinstimmung die achtstellige PIN eingeben und den Vorrang für den Erstabgleich festlegen.
 3. **Waage + AMS koppeln und synchronisieren** bestätigen. Nach dem Neustart den Erstimport abwarten. Die Waage erscheint mit derselben Geräte-ID auch unter **AMS-Terminals**. Auf dem Touchscreen **AMS-Terminal** öffnen und das Fach wählen.
 
@@ -216,7 +252,7 @@ Bei einem beschreibbaren NTAG21x kann Spulenwerk unter **Geräte → Spule und N
 
 Waage und Server müssen im selben privaten IPv4-Broadcastnetz liegen. WLAN-Client-Isolation verhindert die Suche. Dem Server möglichst eine feste IP oder DHCP-Reservierung geben.
 
-1. Auf dem Touchscreen **Spulenwerk → Koppeln** (Hosyond ab 7.5 **Kettensymbol → Koppeln**) oder in der WebUI **Einstellungen → Filamentverwaltung → Mit Spulenwerk koppeln** wählen. Die Waage startet neu und pausiert die Messungen.
+1. Auf dem Touchscreen **Kettensymbol → Koppeln** oder in der WebUI **Einstellungen → Filamentverwaltung → Mit Spulenwerk koppeln** wählen. Die Waage startet neu und pausiert die Messungen.
 2. In Spulenwerk **Geräte → Filamentwaagen → Pairing starten** wählen. Beide Zeitfenster laufen fünf Minuten. Die Reihenfolge ist frei.
 3. Alle vier Blöcke des SHA-256-Fingerabdrucks am LCD mit Spulenwerk vergleichen. Nur bei Übereinstimmung die achtstellige LCD-PIN in Spulenwerk eingeben, den Vorrang für vorhandene IDs wählen und **Waage + AMS koppeln und synchronisieren** bestätigen.
 4. Die Waage übernimmt Serveradresse, Geräte-ID und individuellen Schlüssel, startet neu und beginnt den Abgleich. Nach dem Neustart die WebUI neu laden und „Synchronisiert“ abwarten.
@@ -258,25 +294,19 @@ Bei einem Fehler bleibt die offene Datei bestehen. Bei HTTP 413 die Bestandsgrö
 
 Im seriellen Monitor mit **115200 Baud** die Meldungen `[PN532]`, `[NFC]`, `[HX711]` und `[DB]` prüfen. Die WebUI zeigt den Leserstatus und die erkannte Kennung. Der NFC-Zyklus startet nominell jede Sekunde. Nach bestätigtem Abschalten des Funkfelds wartet die Waage 500 ms und mittelt drei frische Messungen mit mindestens 50 ms Abstand. Ohne bestätigtes Abschalten wird keine neue Messreihe freigegeben.
 
-Die folgenden Tests laufen auf einem Entwicklungsrechner mit C++14-Compiler und Node.js 24. Der TLS-Test verwendet die lokale Loopback-Adresse und das historische JSON-Beispiel aus [SERVER-PROMPT.md](SERVER-PROMPT.md). Für die aktuelle Einrichtung gilt die Pairing-Anleitung oben.
-
-```sh
-g++ -std=c++14 tests/startup.cpp -o startup
-./startup
-g++ -std=c++14 tests/tag_reader.cpp -o tag_reader
-./tag_reader
-g++ -std=c++14 tests/phone_tag.cpp -o phone_tag
-./phone_tag
-node tests/settings.mjs
-node tests/protocol.mjs
-```
+Alle drei PlatformIO-Profile wurden erfolgreich kompiliert. Die WebUI-Einstellungen, Rotation, Neustart und Wischgesten wurden zusätzlich softwareseitig geprüft. Die vollständige Geräteprüfung aller neuen Funktionen steht noch aus.
 
 ## Änderungen seit 5.8
 
 | Version | Wichtigste Änderung |
 | --- | --- |
-| **8.0** | HX711 GPIO45/GPIO46 am 3,5-Zoll-Hosyond; Strapping-Hinweis beachten |
-| **7.9** | Kontaktfilter gegen unbeabsichtigtes Zurückspringen aus dem AMS-Modus |
+| **8.5** | Einstellungs-Tabs, Neustart und animierte Hosyond-Wischübergänge |
+| **8.4** | Displayrotation in NVS und Wischgesten zwischen Waage und AMS |
+| **8.3** | Displayrotation 0°, 90°, 180°, 270° |
+| **8.2** | AMS-Fachkarten und größere Pfeile am klassischen ESP32 |
+| **8.1** | Einheitliche Bedienung des klassischen ESP32 |
+| **8.0** | HX711 GPIO45/GPIO46 am 3,5-Zoll-Hosyond |
+| **7.9** | Kontaktfilter gegen unbeabsichtigtes Zurückspringen |
 | **7.8** | Verlässliche AMS-Zuweisung mit Server-Rückprüfung |
 | **7.7** | Sensor-/NFC-Aufgabe getrennt von Touch und Anzeige |
 | **7.3** | Optionale SD-Karte, interner Waagenzugang, einheitliche Touchflächen und direkter AMS-Einstieg |
@@ -296,9 +326,9 @@ node tests/protocol.mjs
 | 5.9 | Lokaler oder verschlüsselter Serverbetrieb, Revisionsprüfung und größeres OTA-Partitionslayout |
 
 
-## Release V8.0 – Downloads und Beispielansichten
+## Release V8.5 – Downloads
 
-Die Release-Seite enthält getrennte Firmware-Dateien pro Boardprofil. Für ein OTA-Update die jeweilige normale BIN verwenden, für die Erstinstallation per USB die passende Factory-BIN an Adresse 0x0. Diese Dateien sind nicht untereinander austauschbar. Der Quellcode-ZIP enthält alle PlatformIO-Umgebungen und die zum Kompilieren benötigten Dateien. Die Abbildungen zeigen den früheren Stand 6.7 als Orientierung, nicht das aktuelle Hosyond-Layout.
+Für ein OTA-Update die normale BIN des passenden Boardprofils verwenden (ESP32 Dev, ES3C35P oder ES3C40P). Die jeweilige Factory-BIN ist ausschließlich für die Erstinstallation per USB ab Adresse 0x0 vorgesehen. Der Quellcode-ZIP enthält die zum Kompilieren benötigten Dateien und alle drei PlatformIO-Profile. V6.7 bleibt weiterhin als frühere Version verfügbar. Die folgenden älteren Bilder zeigen den Stand 6.7 als Orientierung.
 
 ![Beispielansicht Waage (6.7)](Waage-6.7.png)
 

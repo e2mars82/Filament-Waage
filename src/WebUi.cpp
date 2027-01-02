@@ -1,4 +1,6 @@
 #include "App.h"
+#include <nvs.h>
+#include <esp_err.h>
 
 #include "web/WebPages.h"
 
@@ -29,6 +31,7 @@ const char INVENTORY_STATUS[] PROGMEM=R"HTML(
   if(tools){
     tools.before(section);
     section.className='card';
+    section.id='inventorySettings';
     const heading=document.createElement('h2');
     heading.textContent='Filamentverwaltung';
     section.prepend(heading);
@@ -64,7 +67,7 @@ const char INVENTORY_STATUS[] PROGMEM=R"HTML(
         finally{busy=false}
       };
     };
-    const timer=document.createElement('div');
+    const timer=document.createElement('div');timer.id='displayTimer';
     timer.innerHTML='<h3>Display</h3><label>Beleuchtung nach Minuten ausschalten<input type="number" min="0" max="1440" step="1" required disabled></label><p>0 = dauerhaft an. Die erste Berührung weckt nur das Display.</p><button disabled>Anzeigezeit speichern</button><output></output>';
     tools.append(timer);
     const input=timer.querySelector('input'), save=timer.querySelector('button'), result=timer.querySelector('output');
@@ -74,6 +77,33 @@ const char INVENTORY_STATUS[] PROGMEM=R"HTML(
       const r=await fetch('/api/display?minutes='+input.valueAsNumber,{method:'POST',headers:{'X-Setup':'1'}});
       result.textContent=r.ok?'Gespeichert':'Speichern fehlgeschlagen';
     };
+    const rotation=document.createElement('div');rotation.id='displayRotation';
+    rotation.innerHTML='<h3>Display-Ausrichtung</h3><label>Winkel <select disabled><option value="default">Config-Vorgabe</option><option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select></label><p>Die neue Ausrichtung wird beim nächsten Neustart übernommen.</p><button disabled>Ausrichtung speichern</button><output></output>';
+    tools.append(rotation);
+    const select=rotation.querySelector('select'),rotationSave=rotation.querySelector('button'),rotationResult=rotation.querySelector('output');
+    const syncRotation=async()=>{
+      try{
+        const r=await fetch('/api/display/rotation',{cache:'no-store'});
+        if(!r.ok)throw Error(await r.text()||('HTTP '+r.status));
+        const v=await r.json();
+        if(typeof v.override!=='boolean'||![0,90,180,270].includes(v.saved))throw Error('Ungueltige Antwort');
+        select.value=v.override?String(v.saved):'default';
+        rotationResult.textContent='Aktiv: '+v.active+'° | Config: '+v.default+'°';
+        select.disabled=rotationSave.disabled=false;
+      }catch(e){rotationResult.textContent='Display-Ausrichtung nicht verfügbar: '+e.message;}
+    };
+    rotationSave.onclick=async()=>{
+      rotationSave.disabled=true;
+      try{
+        const r=await fetch('/api/display/rotation?degrees='+encodeURIComponent(select.value),{method:'POST',headers:{'X-Setup':'1'}});
+        if(!r.ok)throw Error(await r.text()||('HTTP '+r.status));
+        const v=await r.json();
+        if(!v.ok||v.override!==(select.value!=='default')||v.saved!==(v.override?Number(select.value):v.default))throw Error('Speicherbestätigung ungültig');
+        rotationResult.textContent='Im ESP gespeichert: '+v.saved+'° – bitte Waage neu starten.';
+      }catch(e){rotationResult.textContent='Speichern fehlgeschlagen: '+e.message;}
+      finally{rotationSave.disabled=false;}
+    };
+    syncRotation();
   }else (document.querySelector('header')||document.querySelector('h1')).after(section);
   async function update(){
     try {
@@ -129,17 +159,98 @@ String statusJson()  {
   String s="{\"weight\":\""+weight+"\",\"id\":\""+esc(activeId)+"\",\"material\":\""+esc(r?r->material:"")+"\",\"maker\":\""+esc(r?r->maker:"")+"\",\"time\":\""+clockText()+"\",\"internet\":"+(internetAvailable?"true":"false")+",\"battery\":"+String(batteryPercent())+",\"voltage\":"+String(batteryVoltage(),2)+",\"ip\":\""+(WiFi.status()==WL_CONNECTED?WiFi.localIP().toString():WiFi.softAPIP().toString())+"\"}";
   return s;
 }
+// Only the internal NVS partition, never the SD inventory.
+static constexpr char rotationKey[]="lcdRotation";
+static esp_err_t readRotation(nvs_handle_t handle,uint16_t &value,bool &saved) {
+  value=DISPLAY_ROTATION_DEGREES;
+  saved=false;
+  uint16_t stored=0;
+  esp_err_t err=nvs_get_u16(handle,rotationKey,&stored);
+  if(err==ESP_ERR_NVS_NOT_FOUND)return ESP_OK;
+  if(err!=ESP_OK)return err;
+  if(!DisplayOrientation::valid(stored))return ESP_ERR_INVALID_STATE;
+  value=stored;
+  saved=true;
+  return ESP_OK;
+}
+static void rotationError(AsyncWebServerRequest *q,const char *action,esp_err_t err){
+  debugPrintf("[LCD] %s: %s (%d)\n",action,esp_err_to_name(err),int(err));
+  q->send(500,"text/plain; charset=utf-8",String("Interner Flash: ")+esp_err_to_name(err));
+}
+// Guard OTA sessions as well as Update.isRunning(): the upload owns the updater
+// until its final HTTP response is sent, including the interval after Update.end.
+static AsyncWebServerRequest *otaOwner=nullptr;
+static bool otaComplete=false;
+static constexpr unsigned long restartDelayMs=2500;
+static void rejectRestart(AsyncWebServerRequest *q,const char *reason){
+  JsonDocument d;d["ok"]=false;d["error"]=reason;String body;serializeJson(d,body);q->send(409,"application/json",body);
+}
 void web()  {
-  server.on("/api/display",HTTP_GET,[](AsyncWebServerRequest*q){
+  server.on(AsyncURIMatcher::exact("/api/system/restart"),HTTP_POST,[](AsyncWebServerRequest *q){
+    if(!q->hasHeader("X-Setup")){q->send(400,"application/json","{\"ok\":false,\"error\":\"X-Setup fehlt\"}");return;}
+    InventoryLock guard;
+    if(restartAt){rejectRestart(q,"Ein Neustart ist bereits geplant.");return;}
+    if(otaOwner||Update.isRunning()){rejectRestart(q,"Firmware-Update laeuft. Bitte abwarten.");return;}
+    if(Ams::restartBusy()){rejectRestart(q,"AMS-Auftrag laeuft. Bitte abwarten.");return;}
+#ifdef HOSYOND
+    if(tagWriteBusy()){rejectRestart(q,"NFC-Schreibauftrag laeuft. Bitte abwarten.");return;}
+#endif
+    if(inventoryRestartBusy()){rejectRestart(q,"Bestandsabgleich oder Kopplung noch offen. Bitte abwarten.");return;}
+    if(remoteRestartBusy()||tareRequested.load()||touchCalStep<4){rejectRestart(q,"Waagenauftrag oder Touch-Kalibrierung laeuft. Bitte abwarten.");return;}
+    // All write guards use this same lock. Reserve the restart before replying;
+    // loop() restarts only after the browser has time to receive the success.
+    unsigned long deadline=millis()+restartDelayMs;if(!deadline)deadline=1;
+    restartAt=deadline;
+    debugPrintln("[SYSTEM] Web-Neustart geplant, keine Daten werden geloescht");
+    q->send(200,"application/json","{\"ok\":true,\"restarting\":true,\"delayMs\":2500}");
+  });
+  server.on(AsyncURIMatcher::exact("/api/display"),HTTP_GET,[](AsyncWebServerRequest*q){
     q->send(200,"application/json",String("{\"minutes\":")+String(displayMinutes.load())+"}");
   });
-  server.on("/api/display",HTTP_POST,[](AsyncWebServerRequest*q){
+  server.on(AsyncURIMatcher::exact("/api/display"),HTTP_POST,[](AsyncWebServerRequest*q){
     String v=q->arg("minutes");
     if(!q->hasHeader("X-Setup") || !v.length() || v.length()>4 ||
        strspn(v.c_str(),"0123456789")!=v.length() || v.toInt()>1440){q->send(400);return;}
     if(!preferences.putUInt("lcdMinutes",v.toInt())){q->send(500);return;}
     displayMinutes=v.toInt();
     q->send(200);
+  });
+  server.on(AsyncURIMatcher::exact("/api/display/rotation"),HTTP_GET,[](AsyncWebServerRequest*q){
+    nvs_handle_t h;
+    esp_err_t err=nvs_open("filament",NVS_READONLY,&h);
+    uint16_t value=DISPLAY_ROTATION_DEGREES;bool saved=false;
+    if(err==ESP_OK){err=readRotation(h,value,saved);nvs_close(h);}
+    if(err!=ESP_OK){rotationError(q,"Rotation lesen",err);return;}
+    JsonDocument doc;doc["active"]=displayOrientation*90;doc["saved"]=value;
+    doc["default"]=DISPLAY_ROTATION_DEGREES;doc["override"]=saved;
+    String result;serializeJson(doc,result);q->send(200,"application/json",result);
+  });
+  server.on(AsyncURIMatcher::exact("/api/display/rotation"),HTTP_POST,[](AsyncWebServerRequest*q){
+    if(!q->hasHeader("X-Setup")){q->send(400,"text/plain","X-Setup fehlt");return;}
+    InventoryLock guard;
+    if(restartAt){rejectRestart(q,"Neustart laeuft.");return;}
+    const String v=q->arg("degrees");
+    const bool reset=v=="default";
+    if(!reset&&v!="0"&&v!="90"&&v!="180"&&v!="270"){q->send(400,"text/plain","Ungueltiger Winkel");return;}
+    const uint16_t desired=reset?DISPLAY_ROTATION_DEGREES:uint16_t(v.toInt());
+    nvs_handle_t h;
+    esp_err_t err=nvs_open("filament",NVS_READWRITE,&h);
+    if(err!=ESP_OK){rotationError(q,"Rotation NVS oeffnen",err);return;}
+    if(reset){
+      err=nvs_erase_key(h,rotationKey);if(err==ESP_ERR_NVS_NOT_FOUND)err=ESP_OK;
+    }else{
+      err=nvs_set_u16(h,rotationKey,desired);
+    }
+    if(err==ESP_OK)err=nvs_commit(h);
+    uint16_t actual=DISPLAY_ROTATION_DEGREES;bool saved=false;
+    if(err==ESP_OK)err=readRotation(h,actual,saved);
+    if(err==ESP_OK&&(actual!=desired||saved==reset))err=ESP_ERR_INVALID_STATE;
+    nvs_close(h);
+    if(err!=ESP_OK){rotationError(q,"Rotation speichern/pruefen",err);return;}
+    debugPrintf("[LCD] NVS Rotation gespeichert: %u Grad (%s)\n",unsigned(actual),saved?"override":"default");
+    JsonDocument doc;doc["ok"]=true;doc["saved"]=actual;doc["override"]=saved;
+    doc["active"]=displayOrientation*90;doc["default"]=DISPLAY_ROTATION_DEGREES;
+    String result;serializeJson(doc,result);q->send(200,"application/json",result);
   });
   inventoryRoutes();
   server.on("/",HTTP_GET,[](AsyncWebServerRequest*q) {
@@ -186,7 +297,8 @@ void web()  {
     r->print(SETTINGS_LED);
     r->print(SETTINGS_HX711);
     r->print(INVENTORY_STATUS);
-    r->printf("<p>Firmware-Version: %s</p>",FIRMWARE_VERSION);
+    r->print(SETTINGS_TABS);
+    r->printf("<p id=\"settingsFirmware\">Firmware-Version: %s</p></body></html>",FIRMWARE_VERSION);
     q->send(r);
   });
   server.on("/api/status",HTTP_GET,[](AsyncWebServerRequest*q) {
@@ -197,6 +309,8 @@ void web()  {
     q->send(200,"application/json",scannedNetworks());
   });
   server.on("/api/wifi/connect",HTTP_POST,[](AsyncWebServerRequest*q, JsonVariant &body) {
+    InventoryLock guard;
+    if(restartAt){rejectRestart(q,"Neustart laeuft.");return;}
     JsonObject j=body.as<JsonObject>();
     String ssid=j["ssid"]|"",pass=j["password"]|"";
     if(!ssid.length()||!pass.length()) {
@@ -210,6 +324,8 @@ void web()  {
     q->send(200,"application/json","{\"ok\":true}");
   });
   server.on("/api/settings/network",HTTP_POST,[](AsyncWebServerRequest*q, JsonVariant &body) {
+    InventoryLock guard;
+    if(restartAt){rejectRestart(q,"Neustart laeuft.");return;}
     JsonObject j=body.as<JsonObject>();
     String ssid=j["ssid"]|"",pass=j["password"]|"";
     if(!ssid.length()) {
@@ -358,7 +474,6 @@ void web()  {
     if(!ntp.length())ntp="de.pool.ntp.org";
     preferences.putString("ntp",ntp);
     ntpConfigured=false;
-    restartAt=0;
     configureNtp(true);
     q->send(200,"application/json","{\"ok\":true}");
   });
@@ -413,17 +528,27 @@ void web()  {
     handleLedSettings(q,body);
   });
   server.on("/api/ota",HTTP_POST,[](AsyncWebServerRequest*q) {
-    bool ok=!Update.hasError();
+    InventoryLock guard;
+    if(otaOwner!=q){rejectRestart(q,"Update nicht angenommen. Neustart oder anderer Upload aktiv.");return;}
+    const bool ok=otaComplete&&!Update.hasError();
+    if(Update.isRunning())Update.abort();
+    otaComplete=false;otaOwner=nullptr;
+    if(ok){unsigned long deadline=millis()+10000;if(!deadline)deadline=1;restartAt=deadline;}
     q->send(ok?200:500,"application/json",ok?"{\"ok\":true}":"{\"ok\":false}");
-    if(ok)restartAt=millis()+10000;
-  },[](AsyncWebServerRequest*,String,size_t index,uint8_t *data,size_t len,bool final) {
+  },[](AsyncWebServerRequest*q,String,size_t index,uint8_t *data,size_t len,bool final) {
+    InventoryLock guard;
     if(!index) {
+      if(restartAt||otaOwner||Update.isRunning())return;
+      otaOwner=q;otaComplete=false;
+      q->onDisconnect([q](){InventoryLock cleanup;if(otaOwner==q){if(Update.isRunning())Update.abort();otaOwner=nullptr;otaComplete=false;}});
       debugPrintln("[OTA] Update gestartet");
       Update.begin(UPDATE_SIZE_UNKNOWN);
     }
+    if(otaOwner!=q)return;
     if(!Update.hasError())Update.write(data,len);
     if(final) {
-      if(Update.end(true))debugPrintln("[OTA] Update OK");
+      otaComplete=Update.end(true);
+      if(otaComplete)debugPrintln("[OTA] Update OK");
       else debugPrintf("[OTA] Fehler: %u\n",Update.getError());
     }
   });

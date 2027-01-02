@@ -88,7 +88,7 @@ const char *tagWriteStatus(){
 }
 bool requestTagWrite(const Roll &roll,const String &link,bool remote){
   InventoryLock guard;
-  if(!ENABLE_PN532 || !sensorWorkerRunning() || tagWriteBusy())return false;
+  if(restartAt || !ENABLE_PN532 || !sensorWorkerRunning() || tagWriteBusy())return false;
   tagJob={roll,link,remote};
   jobState=JobState::Queued;
   return true;
